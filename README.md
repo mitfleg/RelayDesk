@@ -13,6 +13,7 @@
 
 <p align="center">
   <b><a href="https://github.com/mitfleg/RelayDesk/releases/latest">Скачать</a></b> ·
+  <a href="#видеообзор">Видео</a> ·
   <a href="#быстрый-старт">Быстрый старт</a> ·
   <a href="docs/guide.md">Подробное руководство</a> ·
   <a href="docs/development.md">Сборка</a> ·
@@ -24,6 +25,12 @@
 **RelayDesk** — приложение в строке меню macOS, которое само настраивает ваш собственный VPS, пускает через него весь трафик Claude и закрывает Claude выход в сеть при любом сбое, пока маршрут снова не проверен.
 
 Обычный VPN или прокси-расширение держат Claude ровно до первого сбоя. Туннель моргнул, сменился Wi-Fi, Mac проснулся после сна — и запрос уходит напрямую, с вашего домашнего IP. RelayDesk работает по принципу **«лучше закрыто, чем утечка»**.
+
+## Видеообзор
+
+<a href="https://youtu.be/KtvxrBrWI4o"><img src="docs/images/video.jpg" alt="Видеообзор RelayDesk на YouTube" width="640"></a>
+
+**[▶ Смотреть на YouTube](https://youtu.be/KtvxrBrWI4o)** (14 минут): установка, свой VPS, резервный сервер, защита Claude и живой тест Kill Switch.
 
 ## Возможности
 

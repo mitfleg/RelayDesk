@@ -16,6 +16,12 @@ RelayDesk is a macOS menu bar app that provisions your own VPS, routes all Claud
 
 > The app UI and the main documentation are in Russian.
 
+## Video walkthrough
+
+<a href="https://youtu.be/KtvxrBrWI4o"><img src="docs/images/video.jpg" alt="RelayDesk video walkthrough on YouTube" width="640"></a>
+
+**[▶ Watch on YouTube](https://youtu.be/KtvxrBrWI4o)** (14 min, in Russian with Russian subtitles): setup, your own VPS, backup server, Claude protection and a live kill switch test.
+
 ## Features
 
 - **One-click VPS setup.** Installs and configures Tinyproxy on Ubuntu 22.04/24.04/26.04 or Debian 12 — no Linux console needed.

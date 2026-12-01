@@ -73,11 +73,9 @@ flowchart LR
 
 ## Требования
 
-| | |
-|---|---|
-| **Mac** | macOS 13 или новее. Для защиты Chrome, Safari и Claude Desktop — macOS 14 или новее. Apple Silicon и Intel |
-| **Сервер** | Ubuntu 22.04, 24.04, 26.04 или Debian 12 с systemd. Подойдёт самый дешёвый тариф |
-| **Доступ** | Вход по паролю или SSH-ключу, права root или sudo |
+- **Mac:** macOS 13 или новее, Apple Silicon или Intel. Для защиты Chrome, Safari и Claude Desktop нужна macOS 14 или новее.
+- **Сервер:** Ubuntu 22.04, 24.04, 26.04 или Debian 12 с systemd. Подойдёт самый дешёвый тариф.
+- **Доступ к серверу:** вход по паролю или SSH-ключу, права root или sudo.
 
 ## Установка
 

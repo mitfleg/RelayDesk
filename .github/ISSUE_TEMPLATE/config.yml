@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Уязвимость
+    url: https://github.com/mitfleg/RelayDesk/security/advisories/new
+    about: Сообщите приватно, не в открытом issue.
+  - name: Руководство
+    url: https://github.com/mitfleg/RelayDesk/blob/main/docs/guide.md
+    about: Ответы на частые вопросы по настройке.

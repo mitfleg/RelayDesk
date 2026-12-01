@@ -1,0 +1,57 @@
+#!/bin/zsh
+set -euo pipefail
+cd "${0:A:h:h}"
+arch_mode="${1:---universal}"
+[[ "$arch_mode" = --universal || "$arch_mode" = --native ]] || { print -u2 'Usage: scripts/build.zsh [--universal|--native]'; exit 2; }
+mkdir -p .build/clang dist
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/clang"
+export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/clang"
+stage=$(/usr/bin/mktemp -d "$PWD/dist/.relaydesk.XXXXXX")
+trap '/bin/rm -rf -- "$stage"' EXIT
+app="$stage/RelayDesk.app"
+/bin/mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/ServerSetup"
+typeset -a slices
+if [[ "$arch_mode" = --native ]]; then slices=("$(uname -m)")
+else slices=(arm64 x86_64)
+fi
+typeset -a bins
+for slice in "${slices[@]}"; do
+    triple="${slice}-apple-macosx13.0"
+    /usr/bin/swift build --disable-sandbox --manifest-cache local --triple "$triple" -c release --product RelayDesk
+    bindir=$(/usr/bin/swift build --disable-sandbox --manifest-cache local --triple "$triple" -c release --show-bin-path)
+    bins+=("$bindir/RelayDesk")
+done
+if (( ${#bins[@]} == 1 )); then /bin/cp "${bins[1]}" "$app/Contents/MacOS/RelayDesk"
+else /usr/bin/lipo -create "${bins[@]}" -output "$app/Contents/MacOS/RelayDesk"
+fi
+/bin/cp scripts/Info.plist "$app/Contents/Info.plist"
+/bin/cp Sources/RelayCore/Proxy/Scripts/{inspect,install}.sh "$app/Contents/Resources/ServerSetup/"
+/usr/bin/install -m 0755 scripts/claude-code-shell "$app/Contents/Resources/claude-code-shell"
+/bin/zsh scripts/bundle-mihomo.zsh "$app" "${slices[@]}"
+/bin/zsh scripts/bundle-client-relay.zsh "$app" "${slices[@]}"
+/usr/bin/swift scripts/make-icon.swift "$app/Contents/Resources/RelayDesk.icns"
+/usr/bin/plutil -lint "$app/Contents/Info.plist"
+if [[ -n "${RELAY_SIGN_IDENTITY:-}" ]]; then
+    /usr/bin/codesign --force --options runtime --timestamp --sign "$RELAY_SIGN_IDENTITY" "$app/Contents/Helpers/mihomo"
+    /usr/bin/codesign --force --options runtime --timestamp --sign "$RELAY_SIGN_IDENTITY" "$app/Contents/Helpers/client-relay"
+    /usr/bin/codesign --force --options runtime --timestamp --sign "$RELAY_SIGN_IDENTITY" "$app"
+else
+    /usr/bin/codesign --force --sign - "$app/Contents/Helpers/mihomo"
+    /usr/bin/codesign --force --sign - "$app/Contents/Helpers/client-relay"
+    /usr/bin/codesign --force --sign - "$app"
+fi
+/usr/bin/codesign --verify --deep --strict "$app"
+/usr/bin/lipo -archs "$app/Contents/MacOS/RelayDesk"
+/bin/rm -rf -- "$PWD/dist/RelayDesk.app"
+/bin/mv "$app" "$PWD/dist/RelayDesk.app"
+rm -f -- "$PWD/dist/RelayDesk-macOS.zip"
+/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$PWD/dist/RelayDesk.app" "$PWD/dist/RelayDesk-macOS.zip"
+printf '%s\n' "$PWD/dist/RelayDesk.app" "$PWD/dist/RelayDesk-macOS.zip"
+if [[ "$arch_mode" = --universal ]]; then
+    version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw scripts/Info.plist)
+    delivery="$PWD/dist/RelayDesk-${version}-macOS-universal.zip"
+    /bin/cp "$PWD/dist/RelayDesk-macOS.zip" "$stage/delivery.zip"
+    (cd docs && /usr/bin/zip -q "$stage/delivery.zip" Test-Mac.txt)
+    /bin/mv -f "$stage/delivery.zip" "$delivery"
+    print -r -- "$delivery"
+fi

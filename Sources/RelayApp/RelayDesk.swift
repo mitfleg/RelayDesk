@@ -1,0 +1,267 @@
+import AppKit
+import SwiftUI
+import RelayCore
+
+@main
+enum RelayDesk {
+    @MainActor static func main() {
+        if let status = Askpass.handleInvocation() { exit(status) }
+        let args = CommandLine.arguments
+        if args.dropFirst().first == ProtectedClaude.cliFlag {
+            do {
+                try ProtectedClaude.runCLI(Array(args.dropFirst(2)), appExecutable: Bundle.main.executablePath ?? args[0])
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+        }
+        let app = NSApplication.shared
+        if let i = args.firstIndex(of: "--render-previews"), args.indices.contains(i + 1) {
+            do { try Previews.render(to: URL(fileURLWithPath: args[i + 1])); exit(0) }
+            catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
+        }
+        #if DEBUG
+        if args.count == 4, args[1] == "--check-password-fixture", let port = Int(args[2]) {
+            do {
+                let secret = readLine() ?? ""
+                try PasswordFixture.check(port: port, pin: args[3], password: secret)
+                print("SSH_ASKPASS_OK")
+                exit(0)
+            } catch { print(error.localizedDescription); exit(1) }
+        }
+        #endif
+        if args.contains("--check-migration") {
+            do {
+                let store = ProfileStore()
+                let db = try store.load(persistMigration: false)
+                if args.contains("--profiles-only") {
+                    print("profiles=\(db.servers.count) imported_tunnel=\(db.legacyTunnel == true)")
+                    exit(0)
+                }
+                let snap = Monitor.measure(db, store.paths)
+                print("profiles=\(db.servers.count) imported_tunnel=\(db.legacyTunnel == true) health=\(snap.health.rawValue) egress_verified=\(snap.probe.ip != nil) pac_running=\(snap.routes.pacService) pac_effective=\(snap.routes.pacEffective) code_configured=\(snap.routes.codeConfigured)")
+                exit(snap.health == .connected ? 0 : 1)
+            } catch { print("Migration check failed: \(error.localizedDescription)"); exit(1) }
+        }
+        let fixture = Bundle.main.object(forInfoDictionaryKey: "RelayDeskLocalPreview") as? Bool == true
+        let demo = fixture || args.contains("--demo")
+        let lock: InstanceLock?
+        do { lock = demo ? nil : try InstanceLock(paths: Paths()) }
+        catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
+        let delegate = Delegate(demo: demo, startWithSetup: fixture || (demo && args.contains("--setup")))
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime((delegate, lock)) { app.run() }
+    }
+}
+
+@MainActor
+final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let session: Session
+    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let panel = StatusPanel()
+    private var workspace: NSWindow?
+    private var setupWindow: NSWindow?
+    private var setup: Setup?
+    private var page = Page.servers
+    private var launchPanel: DispatchWorkItem?
+    private let startWithSetup: Bool
+
+    init(demo: Bool, startWithSetup: Bool) {
+        self.startWithSetup = startWithSetup
+        session = Session(demo: demo)
+    }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        makeMenu()
+        let dashboard = NSHostingController(rootView: Dashboard(model: session,
+            showServers: { [weak self] in self?.show(.servers) },
+            showSettings: { [weak self] in self?.show(.settings) },
+            addServer: { [weak self] in self?.showSetup(nil) },
+            dismiss: { [weak self] in self?.panel.dismiss() })
+            .clipShape(RoundedRectangle(cornerRadius: 12)))
+        dashboard.sizingOptions = []
+        panel.contentViewController = dashboard
+        status.button?.target = self
+        status.button?.action = #selector(toggle)
+        status.button?.setAccessibilityLabel("Статус RelayDesk")
+        session.styleChanged = { [weak self] in self?.applyTheme() }
+        session.statusChanged = { [weak self] in self?.updateIcon() }
+        applyTheme()
+        if !session.demo { Askpass.cleanup() }
+        session.start()
+        if startWithSetup { showSetup(nil) }
+        else {
+            let launch = NSAppleEventManager.shared().currentAppleEvent
+            let source = launch?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+            if source != AEKeyword(keyAELaunchedAsLogInItem) && source != AEKeyword(keyAELaunchedAsServiceItem) {
+                // AppKit publishes the status item's screen coordinates after launch.
+                let open = DispatchWorkItem { [weak self] in self?.showDashboard() }
+                launchPanel = open
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: open)
+            }
+        }
+    }
+
+    private func makeMenu() {
+        let menu = NSMenu()
+        let app = NSMenuItem(title: "RelayDesk", action: nil, keyEquivalent: "")
+        let entries = NSMenu(title: "RelayDesk")
+        let about = entries.addItem(withTitle: "О RelayDesk", action: #selector(showAbout), keyEquivalent: "")
+        about.target = self
+        let prefs = entries.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
+        prefs.target = self
+        entries.addItem(.separator())
+        let quit = entries.addItem(withTitle: "Выключить прокси и выйти", action: #selector(powerOff), keyEquivalent: "q")
+        quit.target = self
+        app.submenu = entries; menu.addItem(app)
+
+        let editRoot = NSMenuItem(title: "Правка", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "Правка")
+        for (name, selector, key) in [
+            ("Отменить", "undo:", "z"), ("Повторить", "redo:", "Z"), ("Вырезать", "cut:", "x"),
+            ("Скопировать", "copy:", "c"), ("Вставить", "paste:", "v"), ("Выделить всё", "selectAll:", "a")
+        ] {
+            edit.addItem(withTitle: name, action: NSSelectorFromString(selector), keyEquivalent: key)
+        }
+        editRoot.submenu = edit; menu.addItem(editRoot)
+        let windowRoot = NSMenuItem(title: "Окно", action: nil, keyEquivalent: "")
+        let windows = NSMenu(title: "Окно")
+        windows.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowRoot.submenu = windows; menu.addItem(windowRoot)
+        NSApp.mainMenu = menu
+    }
+
+    private func applyTheme() {
+        NSApp.appearance = session.theme.appearance
+        workspace?.appearance = session.theme.appearance
+        setupWindow?.appearance = session.theme.appearance
+        panel.appearance = session.theme.appearance
+        updateIcon()
+    }
+
+    private func updateIcon() {
+        let s = session.health
+        let notice = session.protectionNotice
+        let title = notice?.title ?? s.title
+        let colors: [Health: NSColor] = [
+            .connected: NSColor(srgbRed: 0.24, green: 0.73, blue: 0.46, alpha: 1),
+            .degraded: NSColor(srgbRed: 0.92, green: 0.59, blue: 0.21, alpha: 1),
+            .reconnecting: NSColor(srgbRed: 0.92, green: 0.59, blue: 0.21, alpha: 1),
+            .disconnected: NSColor(srgbRed: 0.91, green: 0.36, blue: 0.31, alpha: 1),
+            .checking: .systemGray, .idle: .systemGray, .paused: .systemGray
+        ]
+        let color: NSColor
+        if let notice {
+            color = notice == .checking ? .systemOrange : .systemRed
+        } else {
+            color = colors[s] ?? .systemGray
+        }
+        let symbol = NSImage(systemSymbolName: notice == nil ? s.icon : "exclamationmark.shield.fill", accessibilityDescription: title)?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
+        let image = NSImage(size: NSSize(width: 19, height: 19), flipped: false) { _ in
+            let rect = NSRect(x: 1, y: 1, width: 17, height: 17)
+            symbol?.draw(in: rect)
+            color.setFill()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        image.isTemplate = false
+        status.button?.image = image
+        status.button?.toolTip = "RelayDesk — \(title)"
+        status.button?.setAccessibilityValue(title)
+    }
+
+    @objc private func toggle() {
+        launchPanel?.cancel()
+        if panel.isVisible { panel.dismiss(); return }
+        showDashboard(pointer: NSEvent.mouseLocation)
+    }
+    private func showDashboard(pointer: NSPoint? = nil) {
+        launchPanel?.cancel()
+        launchPanel = nil
+        guard let button = status.button else { return }
+        panel.show(below: button, pointer: pointer)
+        session.refresh()
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let setupWindow { present(setupWindow) }
+        else if let workspace { present(workspace) }
+        else { showDashboard() }
+        return false
+    }
+    @objc private func showSettings() { show(.settings) }
+    @objc private func showAbout() { show(.about) }
+    @objc private func powerOff() { session.powerOffAndQuit() }
+    func applicationDidBecomeActive(_ notification: Notification) { session.refreshNotificationAccess() }
+
+    private func show(_ selected: Page) {
+        launchPanel?.cancel()
+        panel.dismiss()
+        page = selected
+        if let workspace {
+            // Replace the root so a menu command changes the visible screen immediately.
+            workspace.contentViewController = workspaceController()
+            present(workspace)
+            return
+        }
+        let window = makeWindow(title: "RelayDesk", width: 720, height: 520, controller: workspaceController())
+        workspace = window
+        present(window)
+    }
+
+    private func workspaceController() -> NSHostingController<Workspace> {
+        NSHostingController(rootView: Workspace(model: session,
+            page: Binding(get: { [weak self] in self?.page ?? .servers }, set: { [weak self] value in
+                self?.page = value
+                if let self, let controller = self.workspace?.contentViewController as? NSHostingController<Workspace> {
+                    controller.rootView = self.workspaceController().rootView
+                }
+            }), setup: { [weak self] in self?.showSetup($0) }))
+    }
+
+    private func showSetup(_ profile: Profile?) {
+        launchPanel?.cancel()
+        panel.dismiss()
+        if let setupWindow { present(setupWindow); return }
+        let setup = Setup(session: session, profile: profile); self.setup = setup
+        let controller = NSHostingController(rootView: SetupView(model: setup, close: { [weak self] in self?.setupWindow?.performClose(nil) }))
+        let window = makeWindow(title: profile == nil ? "Добавление сервера — RelayDesk" : "Редактирование сервера — RelayDesk",
+                                width: 605, height: 640, controller: controller)
+        setupWindow = window
+        present(window)
+    }
+
+    private func makeWindow(title: String, width: CGFloat, height: CGFloat, controller: NSViewController) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = title
+        window.contentViewController = controller
+        window.setContentSize(NSSize(width: width, height: height))
+        window.contentMinSize = NSSize(width: width - 30, height: height - 35)
+        window.appearance = session.theme.appearance
+        window.delegate = self
+        window.center()
+        return window
+    }
+
+    private func present(_ window: NSWindow) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { sender !== setupWindow || setup?.waiting != true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        session.activity == nil || session.demo ? .terminateNow : .terminateCancel
+    }
+    func applicationWillTerminate(_ notification: Notification) { session.claudeGuard.stop() }
+    func windowWillClose(_ notification: Notification) {
+        guard let w = notification.object as? NSWindow else { return }
+        if w === workspace { workspace = nil }
+        if w === setupWindow { setup?.goBack(); setup = nil; setupWindow = nil }
+        if workspace == nil && setupWindow == nil { NSApp.setActivationPolicy(.accessory) }
+    }
+}

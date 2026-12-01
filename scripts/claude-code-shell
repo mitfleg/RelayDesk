@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    exit 64
+fi
+
+# Claude Desktop uses the guarded input. Only its shell commands use domain routing.
+if [ "${HTTPS_PROXY:-${https_proxy:-}}" = 'http://127.0.0.1:18892' ]; then
+    proxy='http://127.0.0.1:18891'
+    export HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy"
+    export http_proxy="$proxy" https_proxy="$proxy" all_proxy="$proxy"
+fi
+
+exec /bin/sh -c "$1"

@@ -1,0 +1,28 @@
+# Сборка
+.build/
+dist/
+Helpers/client-relay/target/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+.swiftpm/
+
+# macOS
+.DS_Store
+__MACOSX/
+
+# Локальные рабочие материалы (не часть приложения)
+video-prep/
+outputs/
+.claude/
+
+# Справочники поддержки старых версий: в репозитории только актуальный
+docs/RelayDesk-2.1.*-Support-Codex-RU.md
+!docs/RelayDesk-2.1.13-Support-Codex-RU.md
+
+# Секреты
+.env
+.env.*
+*.p12
+*.pem
+*.key

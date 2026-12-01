@@ -1,0 +1,48 @@
+name: Ошибка
+description: Что-то работает не так, как ожидалось
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за отчёт! Не вставляйте пароли, приватные ключи и адреса своих серверов.
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло
+      description: Что вы делали, что ожидали увидеть и что увидели на самом деле.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      placeholder: |
+        1. Открыть «Серверы» → «Добавить сервер»
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: Версия RelayDesk
+      description: «Настройки» → «О приложении»
+      placeholder: "2.1.13"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: Версия macOS и тип Mac
+      placeholder: "macOS 15.3, Apple Silicon"
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: ОС сервера
+      placeholder: "Ubuntu 24.04"
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Диагностика
+      description: В панели RelayDesk → «Диагностика» → «Скопировать диагностику». Пароли, ключи и IP из отчёта уже вырезаны.
+      render: text

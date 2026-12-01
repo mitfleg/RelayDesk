@@ -1,0 +1,78 @@
+import Foundation
+import XCTest
+@testable import RelayCore
+
+final class FailoverPolicyTests: XCTestCase {
+    private let first = Profile(id: "main", name: "Имя основного", host: "main.example.com", username: "private-user",
+                                egressIP: "203.0.113.5", identityFile: "/private/keys/internal-identity")
+    private let second = Profile(id: "backup", name: "Имя резерва", host: "backup.example.com", username: "root",
+                                 egressIP: "203.0.113.6")
+    private var enabled: Profiles { Profiles(activeID: first.id, servers: [first, second], backupID: second.id) }
+
+    private func sample(_ health: Health, proxyResponded: Bool = false, ip: String? = nil, detail: String = "") -> Snapshot {
+        Snapshot(agentRunning: true, listener: true, probe: Probe(proxyResponded: proxyResponded, ip: ip, milliseconds: nil, detail: detail),
+                 routes: Routes(codeConfigured: true), health: health)
+    }
+
+    func testCandidateRequiresSustainedFailureAndBacksOffBetweenAttempts() {
+        var policy = FailoverPolicy()
+        let failed = sample(.disconnected)
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 10, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 69, networkAvailable: true))
+        XCTAssertEqual(policy.candidate(in: enabled, after: failed, at: 70, networkAvailable: true), second)
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 369, networkAvailable: true))
+        XCTAssertEqual(policy.candidate(in: enabled, after: failed, at: 370, networkAvailable: true), second)
+    }
+
+    func testRecoveryOfflineAndFailedIPCheckDoNotTriggerFailover() {
+        var policy = FailoverPolicy()
+        let failed = sample(.disconnected)
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 0, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: sample(.connected), at: 30, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 150, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 220, networkAvailable: false))
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 300, networkAvailable: true))
+        let couldNotMeasureIP = sample(.degraded, proxyResponded: true)
+        XCTAssertNil(policy.candidate(in: enabled, after: couldNotMeasureIP, at: 500, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: couldNotMeasureIP, at: 600, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: sample(.paused), at: 601, networkAvailable: true))
+    }
+
+    func testFallbackIsOptInAndDoesNotSwitchBackWhileBackupIsActive() throws {
+        var policy = FailoverPolicy()
+        var profiles = enabled; profiles.backupID = nil
+        XCTAssertNil(policy.candidate(in: profiles, after: sample(.disconnected), at: 0, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: profiles, after: sample(.disconnected), at: 120, networkAvailable: true))
+        profiles = enabled
+        profiles.activeID = second.id
+        XCTAssertNil(policy.candidate(in: profiles, after: sample(.disconnected), at: 180, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: profiles, after: sample(.disconnected), at: 250, networkAvailable: true))
+        XCTAssertEqual(try JSONDecoder().decode(Profiles.self, from: JSONEncoder().encode(profiles)), profiles)
+    }
+
+    func testSameEndpointAndBackupWithoutExpectedIPAreNotEligible() {
+        var wrongEndpoint = second
+        wrongEndpoint.host = first.host
+        var missingIP = second; missingIP.egressIP = nil
+        for backup in [wrongEndpoint, missingIP] {
+            let profiles = Profiles(activeID: first.id, servers: [first, backup], backupID: backup.id)
+            XCTAssertTrue(profiles.availableBackups.isEmpty)
+            var policy = FailoverPolicy()
+            XCTAssertNil(policy.candidate(in: profiles, after: sample(.reconnecting), at: 0, networkAvailable: true))
+            XCTAssertNil(policy.candidate(in: profiles, after: sample(.reconnecting), at: 90, networkAvailable: true))
+        }
+    }
+
+    func testDiagnosticReportContainsUsefulResultsWithoutCopyingSensitiveFields() {
+        let rawError = "raw-secret https://example.com/?token=secret PASSWORD=irrelevant"
+        let snapshot = sample(.degraded, proxyResponded: true, ip: second.egressIP, detail: rawError)
+        let report = DiagnosticReport.text(version: "2.0.2", health: snapshot.health, profiles: enabled, snapshot: snapshot)
+        XCTAssertTrue(report.contains("HTTPS CONNECT: прошёл"))
+        XCTAssertTrue(report.contains("Проверка исходящего IP: отличается от ожидаемого"))
+        XCTAssertTrue(report.contains("Резервный VPS: настроен"))
+        for privateValue in [first.name, first.username, first.host, first.egressIP!, first.identityFile!,
+                             second.name, second.host, second.egressIP!, "raw-secret", "token=secret", "PASSWORD="] {
+            XCTAssertFalse(report.contains(privateValue))
+        }
+    }
+}

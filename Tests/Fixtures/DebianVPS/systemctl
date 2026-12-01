@@ -1,0 +1,31 @@
+#!/bin/sh
+# The container has no systemd PID 1. This adapter starts the real Debian Tinyproxy
+# binary and records unit state without requiring a privileged container.
+set -eu
+pid_file=/run/relaydesk-test-tinyproxy.pid
+enabled_file=/run/relaydesk-test-tinyproxy.enabled
+
+stop_proxy() {
+    if [ -f "$pid_file" ]; then
+        kill "$(cat "$pid_file")" 2>/dev/null || true
+        rm -f -- "$pid_file"
+    fi
+}
+
+case "$1" in
+    is-active) test -f "$pid_file" && kill -0 "$(cat "$pid_file")" 2>/dev/null ;;
+    is-enabled) test -f "$enabled_file" ;;
+    enable) touch "$enabled_file" ;;
+    disable) rm -f -- "$enabled_file" ;;
+    start|restart)
+        stop_proxy
+        /usr/bin/tinyproxy -d -c /etc/tinyproxy/tinyproxy.conf </dev/null >>/tmp/relaydesk-tinyproxy.log 2>&1 9>&- &
+        echo "$!" >"$pid_file"
+        ;;
+    stop)
+        ss -H -ltnp 'sport = :8888' >>/tmp/relaydesk-tinyproxy-sockets.log
+        stop_proxy
+        ;;
+    mask|unmask) [ "$2" = --runtime ] ;;
+    *) printf 'Unsupported fixture unit action: %s\n' "$1" >&2; exit 1 ;;
+esac

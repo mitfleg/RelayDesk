@@ -63,6 +63,7 @@ final class Session: ObservableObject {
     let demo: Bool
     @Published var profiles = Profiles()
     @Published var snapshot: Snapshot?
+    @Published var geminiSnapshot: Snapshot?
     @Published var activity: String?
     @Published var reconnecting = false
     @Published var refreshing = false
@@ -86,7 +87,9 @@ final class Session: ObservableObject {
     private let network = NWPathMonitor()
     private var networkAvailable = false
     private var failover = FailoverPolicy()
+    private var geminiFailover = FailoverPolicy()
     private var tunnelRecovery = TunnelRecoveryPolicy()
+    private var geminiRecovery = TunnelRecoveryPolicy()
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     var styleChanged: (() -> Void)?
@@ -136,6 +139,11 @@ final class Session: ObservableObject {
         if suspended { return .paused }
         return snapshot?.health ?? (blocked ? .degraded : .checking)
     }
+    var geminiHealth: Health {
+        if reconnecting { return .reconnecting }
+        if suspended { return .paused }
+        return geminiSnapshot?.health ?? .checking
+    }
 
     func start() {
         guard !demo else { statusChanged?(); return }
@@ -164,7 +172,10 @@ final class Session: ObservableObject {
                         let available = path.status == .satisfied
                         Task { @MainActor in
                             guard let self else { return }
-                            if self.networkAvailable != available { self.failover = FailoverPolicy() }
+                            if self.networkAvailable != available {
+                                self.failover = FailoverPolicy()
+                                self.geminiFailover = FailoverPolicy()
+                            }
                             self.networkAvailable = available
                             RelayLog.lifecycle.notice("Network path updated; online=\(available)")
                             self.invalidateGuardRoute()
@@ -197,7 +208,9 @@ final class Session: ObservableObject {
         let epoch = routeEpoch
         let probeStart = ContinuousClock.now
         Task {
-            let result = await Task.detached(priority: .utility) { Monitor.measure(db, paths) }.value
+            let (result, geminiResult) = await Task.detached(priority: .utility) {
+                (Monitor.measure(db, paths), db.gemini == nil ? nil : Monitor.measureGemini(db))
+            }.value
             refreshing = false
             guard db == profiles, epoch == routeEpoch, !reconnecting, !suspended, !shuttingDown else {
                 refresh()
@@ -208,10 +221,12 @@ final class Session: ObservableObject {
                 RelayLog.lifecycle.notice("Proxy health=\(result.health.rawValue, privacy: .public) ssh=\(result.agentRunning) listener=\(result.listener) connect=\(result.probe.proxyResponded) ipReceived=\(hasIP) · \(result.probe.detail, privacy: .public)")
             }
             snapshot = result
+            geminiSnapshot = geminiResult
             claudeGuard.update(with: result, profiles: db, collectedSince: probeStart, online: networkAvailable)
             statusChanged?()
             evaluateNotification(result)
             checkRecovery(after: result)
+            if let geminiResult { checkGeminiRecovery(after: geminiResult) }
         }
     }
 
@@ -242,15 +257,18 @@ final class Session: ObservableObject {
         guard !suspended else { throw RelayError("Сначала включите прокси.") }
         var to = proposed
         if let id = to.backupID, !to.availableBackups.contains(where: { $0.id == id }) { to.backupID = nil }
+        if let id = to.geminiBackupID, !to.availableGeminiBackups.contains(where: { $0.id == id }) { to.geminiBackupID = nil }
         let from = profiles, tunnel = self.tunnel
         guard !blocked, from.valid, to.valid else { throw RelayError("Профили недоступны.") }
         let switchTarget = from.active?.id != to.active?.id ||
-            from.active.map { Connection($0) } != to.active.map { Connection($0) }
+            from.active.map { Connection($0) } != to.active.map { Connection($0) } ||
+            from.gemini?.id != to.gemini?.id ||
+            from.gemini.map { Connection($0) } != to.gemini.map { Connection($0) }
         if switchTarget || from.active?.egressIP != to.active?.egressIP {
             invalidateGuardRoute()
         }
         reconnecting = switchTarget
-        if switchTarget { snapshot = nil; statusChanged?() }
+        if switchTarget { snapshot = nil; geminiSnapshot = nil; statusChanged?() }
         defer { reconnecting = false; statusChanged?() }
         let destination = to
         try await Task.detached(priority: .utility) { try tunnel.change(from: from, to: destination) }.value
@@ -259,9 +277,13 @@ final class Session: ObservableObject {
         detail = success
     }
 
-    func select(_ server: Profile) {
-        var next = profiles; next.activeID = server.id
-        perform("Подключаемся к \(server.name)") { try await self.change(next, success: "Сервер «\(server.name)» активен.") }
+    func select(_ server: Profile, for use: ServerUse) {
+        guard use != .both else { return }
+        var next = profiles
+        if use == .gemini { next.geminiID = server.id } else { next.activeID = server.id }
+        perform("Подключаем \(server.name) для \(use.title)") {
+            try await self.change(next, success: "«\(server.name)» подключён для \(use.title).")
+        }
     }
 
     func setBackup(_ id: String?) {
@@ -272,6 +294,16 @@ final class Session: ObservableObject {
         perform("Сохраняем резервное подключение") {
             try await self.change(next, success: id == nil ? "Автопереключение выключено." : "Резервный VPS сохранён.")
             self.failover = FailoverPolicy()
+        }
+    }
+
+    func setGeminiBackup(_ id: String?) {
+        guard id != profiles.geminiBackupID else { return }
+        guard id == nil || profiles.availableGeminiBackups.contains(where: { $0.id == id }) else { return }
+        var next = profiles; next.geminiBackupID = id
+        perform("Сохраняем резерв Gemini") {
+            try await self.change(next, success: id == nil ? "Резерв Gemini выключен." : "Резерв Gemini сохранён.")
+            self.geminiFailover = FailoverPolicy()
         }
     }
 
@@ -293,6 +325,32 @@ final class Session: ObservableObject {
         if tunnelRecovery.shouldAttempt(for: active, after: result, at: now, networkAvailable: networkAvailable),
            let active {
             recoverStalledTunnel(for: active)
+        }
+    }
+
+    private func checkGeminiRecovery(after result: Snapshot) {
+        guard activity == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let backup = geminiFailover.candidate(in: profiles, after: result, at: now,
+                                                 networkAvailable: networkAvailable, use: .gemini) {
+            var next = profiles; next.geminiID = backup.id
+            perform("Проверяем резерв Gemini") {
+                try await self.change(next, success: "Gemini переключён на резерв «\(backup.name)».")
+            }
+            return
+        }
+        if geminiRecovery.shouldAttempt(for: profiles.gemini, after: result, at: now,
+                                        networkAvailable: networkAvailable), let active = profiles.gemini {
+            let db = profiles, tunnel = self.tunnel, provisioner = self.provisioner
+            perform("Восстанавливаем туннель Gemini") {
+                try await Task.detached(priority: .utility) {
+                    try provisioner.test(active).require(active.egressIP)
+                }.value
+                guard self.profiles == db, self.networkAvailable else { return }
+                try await Task.detached(priority: .utility) { try tunnel.reconnectGemini(db, verifyEgress: true) }.value
+                self.geminiSnapshot = nil
+                self.detail = "Туннель Gemini восстановлен. Исходящий IP подтверждён."
+            }
         }
     }
 
@@ -323,7 +381,10 @@ final class Session: ObservableObject {
     func remove(_ server: Profile, replacement: Profile?) {
         var next = profiles
         next.servers.removeAll { $0.id == server.id }
-        if next.activeID == server.id { next.activeID = replacement?.id }
+        if next.activeID == server.id { next.activeID = replacement?.use.supportsClaude == true ? replacement?.id : nil }
+        if next.geminiID == server.id { next.geminiID = replacement?.use.supportsGemini == true ? replacement?.id : nil }
+        if next.backupID == server.id { next.backupID = nil }
+        if next.geminiBackupID == server.id { next.geminiBackupID = nil }
         perform("Удаляем «\(server.name)»") {
             try await self.change(next, success: "Сервер «\(server.name)» удалён с этого Mac.")
         }
@@ -352,7 +413,10 @@ final class Session: ObservableObject {
                 try await Task.detached(priority: .utility) { try power.resume(db) }.value
                 self.suspended = false
             } else {
-                try await Task.detached(priority: .utility) { try tunnel.reconnect(db) }.value
+                try await Task.detached(priority: .utility) {
+                    if db.active != nil { try tunnel.reconnect(db) }
+                    if db.gemini != nil { try tunnel.reconnectGemini(db) }
+                }.value
             }
         }
     }
@@ -399,7 +463,8 @@ final class Session: ObservableObject {
 
     func copyDiagnostics() -> Bool {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.6"
-        let text = DiagnosticReport.text(version: version, health: health, profiles: profiles, snapshot: snapshot)
+        let text = DiagnosticReport.text(version: version, health: health, profiles: profiles, snapshot: snapshot,
+                                         geminiSnapshot: geminiSnapshot)
         NSPasteboard.general.clearContents()
         let written = NSPasteboard.general.setString(text, forType: .string)
         if !written { error = "Не удалось скопировать диагностику." }

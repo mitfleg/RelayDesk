@@ -40,4 +40,25 @@ public enum Monitor {
         } else { state = .idle }
         return Snapshot(agentRunning: agent, listener: listener, sshReachable: reachable, probe: probe, routes: routes, health: state)
     }
+
+    public static func measureGemini(_ db: Profiles) -> Snapshot {
+        let agent = Launchd().running(Paths.geminiTunnelLabel)
+        let listener = Run.call("/usr/bin/nc", ["-z", "-G", "1", "127.0.0.1", String(Ports.gemini)], timeout: 2).ok
+        let active = db.gemini
+        let probe = listener && active != nil ? Probe.monitor(port: Ports.gemini, expectedIP: active?.egressIP) :
+            Probe(proxyResponded: false, ip: nil, milliseconds: nil, detail: "На порту Gemini нет активного прокси.")
+        var reachable: Bool?
+        if let active, probe.ip == nil {
+            reachable = Run.call("/usr/bin/nc", ["-z", "-G", "3", "-w", "3", active.host, String(active.sshPort)], timeout: 5).ok
+        }
+        let state: Health
+        if let active {
+            if reachable == false { state = .disconnected }
+            else if !agent || !listener { state = .reconnecting }
+            else if (try? probe.require(active.egressIP)) == nil { state = .degraded }
+            else { state = .connected }
+        } else { state = .idle }
+        return Snapshot(agentRunning: agent, listener: listener, sshReachable: reachable, probe: probe,
+                        routes: Routes(codeConfigured: true), health: state)
+    }
 }

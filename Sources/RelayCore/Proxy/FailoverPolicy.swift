@@ -16,9 +16,13 @@ public struct FailoverPolicy {
     public init() {}
 
     public mutating func candidate(in profiles: Profiles, after snapshot: Snapshot,
-                                   at uptime: TimeInterval, networkAvailable: Bool) -> Profile? {
-        guard let active = profiles.active, let backup = profiles.backup,
-              active.id != backup.id, profiles.availableBackups.contains(where: { $0.id == backup.id }) else {
+                                   at uptime: TimeInterval, networkAvailable: Bool,
+                                   use: ServerUse = .claude) -> Profile? {
+        let active = use == .gemini ? profiles.gemini : profiles.active
+        let backup = use == .gemini ? profiles.geminiBackup : profiles.backup
+        let available = use == .gemini ? profiles.availableGeminiBackups : profiles.availableBackups
+        guard let active, let backup,
+              active.id != backup.id, available.contains(where: { $0.id == backup.id }) else {
             self = FailoverPolicy()
             return nil
         }

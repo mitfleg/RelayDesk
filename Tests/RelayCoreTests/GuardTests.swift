@@ -4,6 +4,19 @@ import XCTest
 @testable import RelayCore
 
 final class GuardTests: XCTestCase {
+    func testGeminiRouteGuardRequiresTheExpectedEgressIP() {
+        let expected = "203.0.113.8"
+        let good = Snapshot(agentRunning: true, listener: true,
+                            probe: Probe(proxyResponded: true, ip: expected, milliseconds: 40),
+                            routes: Routes(), health: .connected)
+        XCTAssertEqual(GuardVerdict.check(good, expectedIP: expected), .allowed)
+        var wrong = good
+        wrong.probe.ip = "203.0.113.9"
+        XCTAssertEqual(GuardVerdict.check(wrong, expectedIP: expected), .unknownIP)
+        wrong.agentRunning = false
+        XCTAssertEqual(GuardVerdict.check(wrong, expectedIP: expected), .unverified)
+    }
+
     func testRequiresLocalTunnelAndTheActiveProfileIP() {
         let primary = Profile(name: "First", host: "first.example", username: "root", egressIP: "203.0.113.25")
         let secondary = Profile(name: "Second", host: "second.example", username: "root", egressIP: "2001:db8::20")

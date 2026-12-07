@@ -51,7 +51,7 @@ struct Workspace: View {
             .background(p.base).tint(p.blue).foregroundStyle(p.ink)
             .confirmationDialog("Удалить «\(removing?.name ?? "этот сервер")»?", isPresented: $deleteDialog, titleVisibility: .visible) {
                 if let removing {
-                    if removing.id == model.profiles.activeID {
+                    if removing.id == model.profiles.activeID || removing.id == model.profiles.geminiID {
                         ForEach(model.profiles.servers.filter { $0.id != removing.id }) { next in
                             Button("Переключиться на \(next.name) и удалить") { model.remove(removing, replacement: next) }
                         }
@@ -61,7 +61,7 @@ struct Workspace: View {
                     }
                 }
             } message: {
-                Text(removing?.id == model.profiles.activeID ?
+                Text(removing?.id == model.profiles.activeID || removing?.id == model.profiles.geminiID ?
                      "Можно переключиться на другой проверенный сервер или отключить туннель. Службы на VPS продолжат работать." :
                      "Профиль будет удалён с этого Mac. Службы на VPS продолжат работать.")
             }
@@ -137,7 +137,7 @@ struct Workspace: View {
 
     private var backupSettings: some View {
         settingsGroup("Резервное подключение") {
-            Picker("Резервный VPS", selection: Binding(get: { model.profiles.backupID }, set: { model.setBackup($0) })) {
+            Picker("Резерв Claude", selection: Binding(get: { model.profiles.backupID }, set: { model.setBackup($0) })) {
                 Text("Выключено").tag(nil as String?)
                 ForEach(model.profiles.availableBackups) { server in
                     Text(server.name).tag(Optional(server.id))
@@ -153,29 +153,49 @@ struct Workspace: View {
                 Text("При длительном сбое RelayDesk проверит резерв и переключится на него, если исходящий IP совпадёт с ожидаемым.")
                     .font(.caption).foregroundStyle(p.dim)
             }
+            if model.profiles.servers.contains(where: { $0.use.supportsGemini }) {
+                Picker("Резерв Gemini", selection: Binding(get: { model.profiles.geminiBackupID }, set: { model.setGeminiBackup($0) })) {
+                    Text("Выключено").tag(nil as String?)
+                    ForEach(model.profiles.availableGeminiBackups) { server in
+                        Text(server.name).tag(Optional(server.id))
+                    }
+                }.disabled(model.activity != nil || model.suspended || model.blocked)
+            }
         }
     }
     private func serverRow(_ server: Profile) -> some View {
-        let active = server.id == model.profiles.activeID
+        let claudeActive = server.id == model.profiles.activeID
+        let geminiActive = server.id == model.profiles.geminiID
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 12) {
                 Image(systemName: "server.rack").font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(active ? p.blue : p.quiet).frame(width: 32, height: 33)
+                    .foregroundStyle(claudeActive || geminiActive ? p.blue : p.quiet).frame(width: 32, height: 33)
                     .background(p.well, in: RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(server.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                     Text(server.destination).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.dim)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
-                if active { Tag(title: "АКТИВЕН", tone: p.blue) }
+                if claudeActive { Tag(title: "CLAUDE", tone: p.blue) }
+                if geminiActive { Tag(title: "GEMINI", tone: p.blue) }
                 Spacer(minLength: 4)
-                if !active {
-                    Button("Подключить") { model.select(server) }.buttonStyle(ActionStyle())
-                        .help("Подключиться к \(server.name) после проверки исходящего IP")
+                if server.use.supportsClaude && !claudeActive {
+                    Button("Для Claude") { model.select(server, for: .claude) }.buttonStyle(ActionStyle())
+                        .help("Подключить \(server.name) для Claude после проверки исходящего IP")
                         .disabled(model.activity != nil || model.suspended)
-                } else {
+                }
+                if server.use.supportsGemini && !geminiActive {
+                    Button("Для Gemini") { model.select(server, for: .gemini) }.buttonStyle(ActionStyle())
+                        .help("Подключить \(server.name) для Gemini после проверки исходящего IP")
+                        .disabled(model.activity != nil || model.suspended)
+                }
+                if claudeActive {
                     Image(systemName: model.health.icon).foregroundStyle(p.tone(model.health))
-                        .accessibilityLabel(model.health.title)
+                        .accessibilityLabel("Claude: \(model.health.title)")
+                }
+                if geminiActive {
+                    Image(systemName: model.geminiHealth.icon).foregroundStyle(p.tone(model.geminiHealth))
+                        .accessibilityLabel("Gemini: \(model.geminiHealth.title)")
                 }
                 Menu {
                     Button("Проверить доступность") { model.test(server) }

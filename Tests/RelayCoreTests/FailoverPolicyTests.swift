@@ -3,6 +3,24 @@ import XCTest
 @testable import RelayCore
 
 final class FailoverPolicyTests: XCTestCase {
+    func testGeminiFailoverUsesItsOwnSelectedAndBackupServers() {
+        let claude = Profile(id: "claude", name: "Claude", host: "claude.example.com", username: "root",
+                             egressIP: "192.0.2.1")
+        let gemini = Profile(id: "gemini", name: "Gemini", host: "gemini.example.com", username: "root",
+                             egressIP: "192.0.2.2", use: .gemini)
+        let backup = Profile(id: "backup", name: "Backup", host: "backup.example.com", username: "root",
+                             egressIP: "192.0.2.3", use: .gemini)
+        let profiles = Profiles(activeID: claude.id, servers: [claude, gemini, backup],
+                                geminiID: gemini.id, geminiBackupID: backup.id)
+        let failed = Snapshot(agentRunning: false, listener: false,
+                              probe: Probe(proxyResponded: false, ip: nil, milliseconds: nil),
+                              routes: Routes(), health: .disconnected)
+        var policy = FailoverPolicy()
+        XCTAssertNil(policy.candidate(in: profiles, after: failed, at: 100, networkAvailable: true, use: .gemini))
+        XCTAssertEqual(policy.candidate(in: profiles, after: failed, at: 161, networkAvailable: true, use: .gemini)?.id,
+                       backup.id)
+    }
+
     private let first = Profile(id: "main", name: "Имя основного", host: "main.example.com", username: "private-user",
                                 egressIP: "203.0.113.5", identityFile: "/private/keys/internal-identity")
     private let second = Profile(id: "backup", name: "Имя резерва", host: "backup.example.com", username: "root",

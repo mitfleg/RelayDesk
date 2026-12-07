@@ -89,7 +89,7 @@ flowchart LR
 ### Готовая сборка
 
 1. Скачайте `RelayDesk-…-macOS-universal.zip` со страницы [последнего релиза](https://github.com/mitfleg/RelayDesk/releases/latest).
-2. Распакуйте архив и перенесите **RelayDesk.app** в «Программы».
+2. Распакуйте архив и перенесите **RelayDesk.app** и **Antigravity via RelayDesk.app** в одну папку «Программы».
 3. Откройте приложение.
 
 > [!NOTE]
@@ -103,7 +103,15 @@ cd RelayDesk
 ./install.command
 ```
 
-Скрипт соберёт приложение под ваш Mac и установит его в `~/Applications`. Для сборки нужны Xcode Command Line Tools и Rust (`cargo`). Подробнее — в [docs/development.md](docs/development.md).
+Скрипт соберёт оба приложения под ваш Mac и установит их в `~/Applications`. Для сборки нужны Xcode Command Line Tools и Rust (`cargo`). Подробнее — в [docs/development.md](docs/development.md).
+
+## Gemini и Antigravity
+
+При добавлении VPS выберите «Claude», «Gemini» или «Обоих». Каждый сервис может использовать свой активный и резервный VPS. RelayDesk проверяет исходящий IP до переключения; Gemini работает через отдельный локальный порт `18890`.
+
+Для запуска настольного Antigravity из Dock/Finder используйте **Antigravity через RelayDesk** и предварительно закройте обычный Antigravity. Значок RelayDesk передаст установленному приложению Google прокси только для его процесса. Исходный значок Google открывает приложение без этих параметров. Менять пакет Google не требуется.
+
+Для Gemini в приложении BB провайдер `agy acp` запускается отдельно. В настройке агента `provider-acp` укажите `command` как абсолютный путь к `RelayDesk.app/Contents/Resources/agy-relaydesk`, а `args` как `["acp"]`. Этот запуск проверяет IP выбранного Gemini VPS и ограничивает сетевой доступ CLI локальным прокси. Обновление RelayDesk само по себе настройки BB не меняет. Видимость модели в BB не подтверждает успешный запрос: проверьте новый диалог.
 
 ## Быстрый старт
 

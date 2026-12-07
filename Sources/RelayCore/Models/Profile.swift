@@ -1,6 +1,21 @@
 import Foundation
 import Darwin
 
+public enum ServerUse: String, Codable, CaseIterable, Identifiable, Sendable {
+    case claude, gemini, both
+
+    public var id: Self { self }
+    public var supportsClaude: Bool { self == .claude || self == .both }
+    public var supportsGemini: Bool { self == .gemini || self == .both }
+    public var title: String {
+        switch self {
+        case .claude: return "Claude"
+        case .gemini: return "Gemini (Antigravity)"
+        case .both: return "Claude и Gemini"
+        }
+    }
+}
+
 public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -10,10 +25,28 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var egressIP: String?
     public var identityFile: String?
     public var hostPin: String?
+    public var use: ServerUse
     public init(id: String = UUID().uuidString, name: String, host: String, username: String,
-                sshPort: Int = 22, egressIP: String? = nil, identityFile: String? = nil, hostPin: String? = nil) {
+                sshPort: Int = 22, egressIP: String? = nil, identityFile: String? = nil, hostPin: String? = nil,
+                use: ServerUse = .claude) {
         self.id = id; self.name = name; self.host = host; self.username = username
         self.sshPort = sshPort; self.egressIP = egressIP; self.identityFile = identityFile; self.hostPin = hostPin
+        self.use = use
+    }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, username, sshPort, egressIP, identityFile, hostPin, use
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        host = try c.decode(String.self, forKey: .host)
+        username = try c.decode(String.self, forKey: .username)
+        sshPort = try c.decode(Int.self, forKey: .sshPort)
+        egressIP = try c.decodeIfPresent(String.self, forKey: .egressIP)
+        identityFile = try c.decodeIfPresent(String.self, forKey: .identityFile)
+        hostPin = try c.decodeIfPresent(String.self, forKey: .hostPin)
+        use = try c.decodeIfPresent(ServerUse.self, forKey: .use) ?? .claude
     }
     public var endpoint: String { (host.contains(":") ? "[\(host)]" : host) + (sshPort == 22 ? "" : ":\(sshPort)") }
     public var destination: String { "\(username)@\(endpoint)" }
@@ -30,10 +63,21 @@ public struct Profiles: Codable, Equatable, Sendable {
     public var servers: [Profile]
     public var legacyTunnel: Bool?
     public var backupID: String?
+    public var geminiID: String?
+    public var geminiBackupID: String?
     public var active: Profile? { servers.first { $0.id == activeID } }
     public var backup: Profile? { servers.first { $0.id == backupID } }
+    public var gemini: Profile? { servers.first { $0.id == geminiID } }
+    public var geminiBackup: Profile? { servers.first { $0.id == geminiBackupID } }
     public var availableBackups: [Profile] {
+        availableBackups(for: active, backupID: backupID, supports: \.use.supportsClaude)
+    }
+    public var availableGeminiBackups: [Profile] {
+        availableBackups(for: gemini, backupID: geminiBackupID, supports: \.use.supportsGemini)
+    }
+    private func availableBackups(for active: Profile?, backupID: String?, supports: KeyPath<Profile, Bool>) -> [Profile] {
         servers.filter { server in
+            guard server[keyPath: supports] else { return false }
             guard server.egressIP != nil else { return false }
             guard let active else { return true }
             if server.id == active.id { return server.id == backupID }
@@ -41,12 +85,17 @@ public struct Profiles: Codable, Equatable, Sendable {
         }
     }
 
-    public init(activeID: String? = nil, servers: [Profile] = [], legacyTunnel: Bool? = nil, backupID: String? = nil) {
+    public init(activeID: String? = nil, servers: [Profile] = [], legacyTunnel: Bool? = nil, backupID: String? = nil,
+                geminiID: String? = nil, geminiBackupID: String? = nil) {
         self.activeID = activeID; self.servers = servers; self.legacyTunnel = legacyTunnel; self.backupID = backupID
+        self.geminiID = geminiID; self.geminiBackupID = geminiBackupID
     }
     public var valid: Bool {
-        servers.allSatisfy(\.valid) && Set(servers.map(\.id)).count == servers.count && (activeID == nil || active != nil)
-            && (backupID == nil || backup != nil)
+        servers.allSatisfy(\.valid) && Set(servers.map(\.id)).count == servers.count
+            && (activeID == nil || active?.use.supportsClaude == true)
+            && (backupID == nil || backup?.use.supportsClaude == true)
+            && (geminiID == nil || gemini?.use.supportsGemini == true)
+            && (geminiBackupID == nil || geminiBackup?.use.supportsGemini == true)
     }
 }
 
@@ -93,8 +142,10 @@ public struct RelayError: LocalizedError, Sendable {
 
 public enum Ports {
     public static let local = 18889
+    public static let gemini = 18890
     public static let remote = 8888
     public static let proxy = "http://127.0.0.1:\(local)"
+    public static let geminiProxy = "http://127.0.0.1:\(gemini)"
     public static let pac = "http://127.0.0.1:18777/claude.pac"
     public static let egressURL = "https://api4.ipify.org"
     public static let egress6URL = "https://api6.ipify.org"

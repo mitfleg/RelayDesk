@@ -15,6 +15,28 @@ enum RelayDesk {
                 exit(1)
             }
         }
+        if args.dropFirst().first == ProtectedGemini.acpFlag {
+            do { try ProtectedGemini.runACP(Array(args.dropFirst(2))) }
+            catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+        }
+        if args.dropFirst().first == ProtectedGemini.desktopFlag {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.regular)
+            Task {
+                do { try await ProtectedGemini.openDesktop(); exit(0) }
+                catch {
+                    let alert = NSAlert()
+                    alert.messageText = "Antigravity через RelayDesk"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                    exit(1)
+                }
+            }
+            app.run()
+        }
         let app = NSApplication.shared
         if let i = args.firstIndex(of: "--render-previews"), args.indices.contains(i + 1) {
             do { try Previews.render(to: URL(fileURLWithPath: args[i + 1])); exit(0) }

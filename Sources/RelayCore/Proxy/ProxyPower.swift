@@ -7,11 +7,12 @@ protocol PowerAgentDriver: AgentDriver {
 
 public struct ProxyPower: Sendable {
     private enum Service: String, Codable, CaseIterable {
-        case ssh, importedSSH, importedPAC
+        case ssh, geminiSSH, importedSSH, importedPAC
 
         var label: String {
             switch self {
             case .ssh: return Paths.tunnelLabel
+            case .geminiSSH: return Paths.geminiTunnelLabel
             case .importedSSH: return Paths.legacyTunnelLabel
             case .importedPAC: return Paths.legacyPACLabel
             }
@@ -43,7 +44,7 @@ public struct ProxyPower: Sendable {
             return
         }
 
-        let services: [Service] = profiles.legacyTunnel == true ? [.importedSSH, .importedPAC] : [.ssh]
+        let services: [Service] = (profiles.legacyTunnel == true ? [.importedSSH, .importedPAC] : [.ssh]) + [.geminiSSH]
         let candidates = services.compactMap { service -> (Service, Bool)? in
             let loaded = driver.loaded(service.label)
             return loaded || FileManager.default.fileExists(atPath: plist(service).path) ? (service, loaded) : nil
@@ -66,7 +67,7 @@ public struct ProxyPower: Sendable {
         } catch {
             let original = error
             do {
-                try restore(saved, selectedTunnel: nil)
+                try restore(saved, selectedTunnels: [])
                 try FileManager.default.removeItem(at: stateFile)
             } catch {
                 throw RelayError("Не удалось выключить все службы или полностью восстановить подключение. Повторите команду или включите прокси.")
@@ -81,9 +82,11 @@ public struct ProxyPower: Sendable {
 
     public func resume(_ profiles: Profiles) throws {
         guard let saved = try readState() else { return }
-        let selected: Service? = profiles.active == nil ? nil : profiles.legacyTunnel == true ? .importedSSH : .ssh
+        var selected = Set<Service>()
+        if profiles.active != nil { selected.insert(profiles.legacyTunnel == true ? .importedSSH : .ssh) }
+        if profiles.gemini != nil { selected.insert(.geminiSSH) }
         do {
-            try restore(saved, selectedTunnel: selected)
+            try restore(saved, selectedTunnels: selected)
             try FileManager.default.removeItem(at: stateFile)
         } catch {
             do { try stop(saved) }
@@ -99,7 +102,7 @@ public struct ProxyPower: Sendable {
         let saved = try JSONDecoder().decode([SavedService].self, from: Data(contentsOf: stateFile))
         let services = Set(saved.map(\.service))
         guard !services.isEmpty, services.count == saved.count,
-              !services.contains(.ssh) || services.count == 1 else {
+              !(services.contains(.ssh) && (services.contains(.importedSSH) || services.contains(.importedPAC))) else {
             throw RelayError("Не удалось прочитать сохранённое состояние прокси.")
         }
         return saved
@@ -118,10 +121,10 @@ public struct ProxyPower: Sendable {
         }
     }
 
-    private func restore(_ saved: [SavedService], selectedTunnel: Service?) throws {
+    private func restore(_ saved: [SavedService], selectedTunnels: Set<Service>) throws {
         for job in saved {
             let label = job.service.label
-            let shouldLoad = job.wasLoaded || (!job.wasDisabled && job.service == selectedTunnel)
+            let shouldLoad = job.wasLoaded || (!job.wasDisabled && selectedTunnels.contains(job.service))
             if !job.wasDisabled || shouldLoad {
                 try driver.setEnabled(true, label: label)
             }

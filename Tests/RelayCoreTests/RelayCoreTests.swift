@@ -264,6 +264,45 @@ final class RelayCoreTests: XCTestCase {
         }
     }
 
+    func testDualRouteSwitchRollsBackBothTunnelsWhenGeminiFails() throws {
+        try fixture { paths in
+            var first = designated; first.use = .both
+            var second = alternate; second.use = .both
+            let secondID = second.id
+            let before = Profiles(activeID: first.id, servers: [first, second], geminiID: first.id)
+            var after = before; after.activeID = second.id; after.geminiID = second.id
+            let store = ProfileStore(paths)
+            try store.save(before)
+            let oldClaude = Data("claude-old".utf8), oldGemini = Data("gemini-old".utf8)
+            try Run.atomic(oldClaude, at: paths.plist(false))
+            try Run.atomic(oldGemini, at: paths.geminiPlist)
+            let driver = DualAgent()
+            driver.loadedJobs = [Paths.tunnelLabel, Paths.geminiTunnelLabel]
+            let controller = TunnelController(store: store, driver: driver,
+                preflight: { try XCTUnwrap($0.egressIP) },
+                confirm: { _ in },
+                confirmGemini: { if $0.id == secondID { throw RelayError("Gemini route failed") } })
+
+            XCTAssertThrowsError(try controller.change(from: before, to: after))
+            XCTAssertEqual(try store.load(), before)
+            XCTAssertEqual(try Data(contentsOf: paths.plist(false)), oldClaude)
+            XCTAssertEqual(try Data(contentsOf: paths.geminiPlist), oldGemini)
+            XCTAssertEqual(driver.loadedJobs, [Paths.tunnelLabel, Paths.geminiTunnelLabel])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: paths.journal.path))
+        }
+    }
+
+    func testOldProfilesDecodeAsClaudeOnly() throws {
+        let json = #"{"activeID":"primary","servers":[{"id":"primary","name":"Old","host":"primary.example","username":"root","sshPort":22}]}"#
+        let profiles = try JSONDecoder().decode(Profiles.self, from: Data(json.utf8))
+        XCTAssertEqual(profiles.active?.use, .claude)
+        XCTAssertNil(profiles.geminiID)
+        XCTAssertTrue(profiles.valid)
+        var invalid = profiles
+        invalid.geminiID = "primary"
+        XCTAssertFalse(invalid.valid)
+    }
+
     func testClaudeSettingsBackupKeepsExistingFieldsAndIsProtected() throws {
         try fixture { paths in
             let initial = Data(#"{"env":{"EXISTING_KEY":"test-value","https_proxy":"old","NO_PROXY":"localhost"},"unrelated":true}"#.utf8)
@@ -305,4 +344,12 @@ private final class FakeAgent: AgentDriver, @unchecked Sendable {
     }
     func stop(_ label: String) throws { if running { events.append("stop"); running = false } }
     func restart(_ label: String, file: URL) throws { events.append("restart") }
+}
+
+private final class DualAgent: AgentDriver, @unchecked Sendable {
+    var loadedJobs = Set<String>()
+    func loaded(_ label: String) -> Bool { loadedJobs.contains(label) }
+    func boot(_ label: String, file: URL) throws { loadedJobs.insert(label) }
+    func stop(_ label: String) throws { loadedJobs.remove(label) }
+    func restart(_ label: String, file: URL) throws { loadedJobs.insert(label) }
 }

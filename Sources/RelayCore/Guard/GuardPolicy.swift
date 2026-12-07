@@ -5,7 +5,11 @@ public enum GuardVerdict: String, Sendable {
     case unverified, allowed, unknownIP
 
     public static func check(_ snapshot: Snapshot, profiles: Profiles) -> Self {
-        guard let expectedIP = profiles.active?.egressIP, InputRules.ip(expectedIP),
+        check(snapshot, expectedIP: profiles.active?.egressIP)
+    }
+
+    public static func check(_ snapshot: Snapshot, expectedIP: String?) -> Self {
+        guard let expectedIP, InputRules.ip(expectedIP),
               snapshot.agentRunning, snapshot.listener, snapshot.probe.proxyResponded,
               let ip = snapshot.probe.ip, InputRules.ip(ip) else { return .unverified }
         return InputRules.sameIP(expectedIP, ip) ? .allowed : .unknownIP

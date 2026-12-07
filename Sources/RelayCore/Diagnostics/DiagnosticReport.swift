@@ -1,7 +1,8 @@
 import Foundation
 
 public enum DiagnosticReport {
-    public static func text(version: String, health: Health, profiles: Profiles, snapshot: Snapshot?) -> String {
+    public static func text(version: String, health: Health, profiles: Profiles, snapshot: Snapshot?,
+                            geminiSnapshot: Snapshot? = nil) -> String {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let poll = snapshot?.checkedAt.ISO8601Format() ?? "ещё не было"
         var lines = [
@@ -12,6 +13,16 @@ public enum DiagnosticReport {
             "Резервный VPS: \(backupText(profiles))",
             "Последняя проверка: \(poll)",
         ]
+        if profiles.gemini != nil {
+            lines.append("Gemini: \(healthText(geminiSnapshot?.health ?? .checking))")
+            lines.append("Резерв Gemini: \(profiles.geminiBackupID == nil ? "выключен" : "настроен")")
+            if let geminiSnapshot {
+                lines.append("Gemini SSH: \(geminiSnapshot.agentRunning ? "работает" : "не запущена")")
+                lines.append("Gemini локальный порт: \(geminiSnapshot.listener ? "открыт" : "закрыт")")
+                lines.append("Gemini исходящий IP: \(egressText(geminiSnapshot.probe, expected: profiles.gemini?.egressIP))")
+            }
+            lines.append("Antigravity и BB: фактический запрос модели не проверялся")
+        }
         guard let snapshot, health != .paused else { return lines.joined(separator: "\n") }
         let routes = snapshot.routes
         lines += [

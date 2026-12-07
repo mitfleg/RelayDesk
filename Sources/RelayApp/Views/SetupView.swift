@@ -59,6 +59,16 @@ struct SetupView: View {
                 field("SSH-порт", "22", text: $model.port, id: .port).frame(width: 110)
             }
             field("Имя пользователя", "root", text: $model.user, id: .user)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Использовать сервер для").font(.system(size: 12, weight: .medium))
+                Picker("Использовать сервер для", selection: $model.use) {
+                    Text("Claude").tag(ServerUse.claude)
+                    Text("Gemini").tag(ServerUse.gemini)
+                    Text("Обоих").tag(ServerUse.both)
+                }.pickerStyle(.segmented).labelsHidden()
+                Text("Claude и Antigravity могут использовать разные VPS одновременно.")
+                    .font(.caption).foregroundStyle(p.dim)
+            }
             Divider().padding(.vertical, 2)
             MicroLabel(title: "Аутентификация")
             if model.original != nil {

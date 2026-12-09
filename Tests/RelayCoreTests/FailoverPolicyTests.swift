@@ -7,17 +7,35 @@ final class FailoverPolicyTests: XCTestCase {
         let claude = Profile(id: "claude", name: "Claude", host: "claude.example.com", username: "root",
                              egressIP: "192.0.2.1")
         let gemini = Profile(id: "gemini", name: "Gemini", host: "gemini.example.com", username: "root",
-                             egressIP: "192.0.2.2", use: .gemini)
+                             egressIP: "192.0.2.2", services: [.antigravity])
         let backup = Profile(id: "backup", name: "Backup", host: "backup.example.com", username: "root",
-                             egressIP: "192.0.2.3", use: .gemini)
+                             egressIP: "192.0.2.3", services: [.antigravity])
         let profiles = Profiles(activeID: claude.id, servers: [claude, gemini, backup],
                                 geminiID: gemini.id, geminiBackupID: backup.id)
         let failed = Snapshot(agentRunning: false, listener: false,
                               probe: Probe(proxyResponded: false, ip: nil, milliseconds: nil),
                               routes: Routes(), health: .disconnected)
         var policy = FailoverPolicy()
-        XCTAssertNil(policy.candidate(in: profiles, after: failed, at: 100, networkAvailable: true, use: .gemini))
-        XCTAssertEqual(policy.candidate(in: profiles, after: failed, at: 161, networkAvailable: true, use: .gemini)?.id,
+        XCTAssertNil(policy.candidate(in: profiles, after: failed, at: 100, networkAvailable: true, service: .antigravity))
+        XCTAssertEqual(policy.candidate(in: profiles, after: failed, at: 161, networkAvailable: true, service: .antigravity)?.id,
+                       backup.id)
+    }
+
+    func testBBFailoverUsesItsOwnSelectedAndBackupServers() {
+        let claude = Profile(id: "claude", name: "Claude", host: "claude.example.com", username: "root",
+                             egressIP: "192.0.2.1")
+        let bb = Profile(id: "bb", name: "BB", host: "bb.example.com", username: "root",
+                         egressIP: "192.0.2.4", services: [.bb])
+        let backup = Profile(id: "backup", name: "Backup", host: "backup.example.com", username: "root",
+                             egressIP: "192.0.2.5", services: [.bb])
+        let profiles = Profiles(activeID: claude.id, servers: [claude, bb, backup],
+                                bbID: bb.id, bbBackupID: backup.id)
+        let failed = Snapshot(agentRunning: false, listener: false,
+                              probe: Probe(proxyResponded: false, ip: nil, milliseconds: nil),
+                              routes: Routes(), health: .disconnected)
+        var policy = FailoverPolicy()
+        XCTAssertNil(policy.candidate(in: profiles, after: failed, at: 100, networkAvailable: true, service: .bb))
+        XCTAssertEqual(policy.candidate(in: profiles, after: failed, at: 161, networkAvailable: true, service: .bb)?.id,
                        backup.id)
     }
 

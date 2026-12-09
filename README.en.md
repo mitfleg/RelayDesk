@@ -28,7 +28,8 @@ RelayDesk is a macOS menu bar app that provisions your own VPS, routes all Claud
 - **Encrypted SSH tunnel.** The proxy listens on `127.0.0.1` only; a dedicated key can only forward that port (no shell).
 - **Egress IP verification** through the tunnel itself, with automatic recovery and a same-city backup VPS.
 - **Claude protection for Chrome, Safari, Claude Desktop and Claude Code** via a standard macOS configuration profile — no HTTPS interception, no root certificates, no TUN.
-- **Fail-closed gateway.** The egress IP is re-checked every 5 seconds and each check grants 12 seconds of access. If verification fails, Claude connections are closed.
+- **Fail-closed gateway.** The egress IP is re-checked every 5 seconds and each check grants a 28-second lease (tolerating a single transient probe timeout while the SSH tunnel stays up). On IP mismatch or tunnel drop, Claude connections are closed.
+- **Independent routing for Antigravity and BB.** Assign each VPS to any combination of **Claude** (`18889`), **Antigravity** (`18890`), and **BB** (`18893`), and launch desktop Antigravity or BB through `Antigravity via RelayDesk.app` and `BB via RelayDesk.app` with startup egress IP verification.
 - **Redacted diagnostics** you can paste into an issue.
 
 ## How it works
@@ -55,7 +56,7 @@ flowchart LR
 
 ## Install
 
-Download the universal ZIP from the [latest release](https://github.com/mitfleg/RelayDesk/releases/latest) and move **RelayDesk.app** to Applications. The build is ad-hoc signed, so on first launch macOS may ask you to allow it in **System Settings → Privacy & Security**.
+Download the universal ZIP from the [latest release](https://github.com/mitfleg/RelayDesk/releases/latest) and move **RelayDesk.app**, **Antigravity via RelayDesk.app**, and **BB via RelayDesk.app** to the same Applications folder. The build is ad-hoc signed, so on first launch macOS may ask you to allow it in **System Settings → Privacy & Security**.
 
 Or build from source (Xcode Command Line Tools and Rust required):
 

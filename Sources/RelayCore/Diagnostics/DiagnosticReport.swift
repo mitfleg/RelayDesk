@@ -2,7 +2,7 @@ import Foundation
 
 public enum DiagnosticReport {
     public static func text(version: String, health: Health, profiles: Profiles, snapshot: Snapshot?,
-                            geminiSnapshot: Snapshot? = nil) -> String {
+                            geminiSnapshot: Snapshot? = nil, bbSnapshot: Snapshot? = nil) -> String {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let poll = snapshot?.checkedAt.ISO8601Format() ?? "ещё не было"
         var lines = [
@@ -14,14 +14,24 @@ public enum DiagnosticReport {
             "Последняя проверка: \(poll)",
         ]
         if profiles.gemini != nil {
-            lines.append("Gemini: \(healthText(geminiSnapshot?.health ?? .checking))")
-            lines.append("Резерв Gemini: \(profiles.geminiBackupID == nil ? "выключен" : "настроен")")
+            lines.append("Antigravity: \(healthText(geminiSnapshot?.health ?? .checking))")
+            lines.append("Резерв Antigravity: \(profiles.geminiBackupID == nil ? "выключен" : "настроен")")
             if let geminiSnapshot {
-                lines.append("Gemini SSH: \(geminiSnapshot.agentRunning ? "работает" : "не запущена")")
-                lines.append("Gemini локальный порт: \(geminiSnapshot.listener ? "открыт" : "закрыт")")
-                lines.append("Gemini исходящий IP: \(egressText(geminiSnapshot.probe, expected: profiles.gemini?.egressIP))")
+                lines.append("Antigravity SSH: \(geminiSnapshot.agentRunning ? "работает" : "не запущена")")
+                lines.append("Antigravity локальный порт: \(geminiSnapshot.listener ? "открыт" : "закрыт")")
+                lines.append("Antigravity исходящий IP: \(egressText(geminiSnapshot.probe, expected: profiles.gemini?.egressIP))")
             }
-            lines.append("Antigravity и BB: фактический запрос модели не проверялся")
+            lines.append("Antigravity: фактический запрос модели не проверялся")
+        }
+        if profiles.bb != nil {
+            lines.append("BB: \(healthText(bbSnapshot?.health ?? .checking))")
+            lines.append("Резерв BB: \(profiles.bbBackupID == nil ? "выключен" : "настроен")")
+            if let bbSnapshot {
+                lines.append("BB SSH: \(bbSnapshot.agentRunning ? "работает" : "не запущена")")
+                lines.append("BB локальный порт: \(bbSnapshot.listener ? "открыт" : "закрыт")")
+                lines.append("BB исходящий IP: \(egressText(bbSnapshot.probe, expected: profiles.bb?.egressIP))")
+            }
+            lines.append("BB: фактический запрос модели не проверялся")
         }
         guard let snapshot, health != .paused else { return lines.joined(separator: "\n") }
         let routes = snapshot.routes

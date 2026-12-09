@@ -264,43 +264,63 @@ final class RelayCoreTests: XCTestCase {
         }
     }
 
-    func testDualRouteSwitchRollsBackBothTunnelsWhenGeminiFails() throws {
+    func testMultiRouteSwitchRollsBackAllTunnelsWhenBBFails() throws {
         try fixture { paths in
-            var first = designated; first.use = .both
-            var second = alternate; second.use = .both
+            var first = designated; first.services = Set(ProxyService.allCases)
+            var second = alternate; second.services = Set(ProxyService.allCases)
             let secondID = second.id
-            let before = Profiles(activeID: first.id, servers: [first, second], geminiID: first.id)
-            var after = before; after.activeID = second.id; after.geminiID = second.id
+            let before = Profiles(activeID: first.id, servers: [first, second], geminiID: first.id, bbID: first.id)
+            var after = before; after.activeID = second.id; after.geminiID = second.id; after.bbID = second.id
             let store = ProfileStore(paths)
             try store.save(before)
-            let oldClaude = Data("claude-old".utf8), oldGemini = Data("gemini-old".utf8)
+            let oldClaude = Data("claude-old".utf8), oldGemini = Data("gemini-old".utf8), oldBB = Data("bb-old".utf8)
             try Run.atomic(oldClaude, at: paths.plist(false))
             try Run.atomic(oldGemini, at: paths.geminiPlist)
+            try Run.atomic(oldBB, at: paths.bbPlist)
             let driver = DualAgent()
-            driver.loadedJobs = [Paths.tunnelLabel, Paths.geminiTunnelLabel]
+            driver.loadedJobs = [Paths.tunnelLabel, Paths.geminiTunnelLabel, Paths.bbTunnelLabel]
             let controller = TunnelController(store: store, driver: driver,
                 preflight: { try XCTUnwrap($0.egressIP) },
                 confirm: { _ in },
-                confirmGemini: { if $0.id == secondID { throw RelayError("Gemini route failed") } })
+                confirmGemini: { _ in },
+                confirmBB: { if $0.id == secondID { throw RelayError("BB route failed") } })
 
             XCTAssertThrowsError(try controller.change(from: before, to: after))
             XCTAssertEqual(try store.load(), before)
             XCTAssertEqual(try Data(contentsOf: paths.plist(false)), oldClaude)
             XCTAssertEqual(try Data(contentsOf: paths.geminiPlist), oldGemini)
-            XCTAssertEqual(driver.loadedJobs, [Paths.tunnelLabel, Paths.geminiTunnelLabel])
+            XCTAssertEqual(try Data(contentsOf: paths.bbPlist), oldBB)
+            XCTAssertEqual(driver.loadedJobs, [Paths.tunnelLabel, Paths.geminiTunnelLabel, Paths.bbTunnelLabel])
             XCTAssertFalse(FileManager.default.fileExists(atPath: paths.journal.path))
         }
     }
 
-    func testOldProfilesDecodeAsClaudeOnly() throws {
+    func testOldProfilesDecodeAsClaudeOnlyAndLegacyUseMigrates() throws {
         let json = #"{"activeID":"primary","servers":[{"id":"primary","name":"Old","host":"primary.example","username":"root","sshPort":22}]}"#
         let profiles = try JSONDecoder().decode(Profiles.self, from: Data(json.utf8))
-        XCTAssertEqual(profiles.active?.use, .claude)
+        XCTAssertEqual(profiles.active?.services, [.claude])
         XCTAssertNil(profiles.geminiID)
+        XCTAssertNil(profiles.bbID)
         XCTAssertTrue(profiles.valid)
         var invalid = profiles
         invalid.geminiID = "primary"
         XCTAssertFalse(invalid.valid)
+        var invalidBB = profiles
+        invalidBB.bbID = "primary"
+        XCTAssertFalse(invalidBB.valid)
+
+        let legacyGeminiJSON = #"{"geminiID":"g1","servers":[{"id":"g1","name":"G","host":"g.example","username":"root","sshPort":22,"use":"gemini"}]}"#
+        let legacyGemini = try JSONDecoder().decode(Profiles.self, from: Data(legacyGeminiJSON.utf8))
+        XCTAssertEqual(legacyGemini.gemini?.services, [.antigravity, .bb])
+        XCTAssertTrue(legacyGemini.valid)
+
+        let legacyBothJSON = #"{"activeID":"b1","servers":[{"id":"b1","name":"B","host":"b.example","username":"root","sshPort":22,"use":"both"}]}"#
+        let legacyBoth = try JSONDecoder().decode(Profiles.self, from: Data(legacyBothJSON.utf8))
+        XCTAssertEqual(legacyBoth.active?.services, [.claude, .antigravity, .bb])
+
+        var emptyServices = designated
+        emptyServices.services = []
+        XCTAssertFalse(emptyServices.valid)
     }
 
     func testClaudeSettingsBackupKeepsExistingFieldsAndIsProtected() throws {

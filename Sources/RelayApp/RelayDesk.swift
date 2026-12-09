@@ -23,19 +23,14 @@ enum RelayDesk {
             }
         }
         if args.dropFirst().first == ProtectedGemini.desktopFlag {
-            let app = NSApplication.shared
-            app.setActivationPolicy(.regular)
-            Task {
-                do { try await ProtectedGemini.openDesktop(); exit(0) }
-                catch {
-                    let alert = NSAlert()
-                    alert.messageText = "Antigravity через RelayDesk"
-                    alert.informativeText = error.localizedDescription
-                    alert.runModal()
-                    exit(1)
-                }
+            launchDesktopWrapper(title: "Antigravity через RelayDesk") {
+                try await ProtectedGemini.openDesktop()
             }
-            app.run()
+        }
+        if args.dropFirst().first == ProtectedGemini.bbDesktopFlag {
+            launchDesktopWrapper(title: "BB через RelayDesk") {
+                try await ProtectedGemini.openBB()
+            }
         }
         let app = NSApplication.shared
         if let i = args.firstIndex(of: "--render-previews"), args.indices.contains(i + 1) {
@@ -77,6 +72,23 @@ enum RelayDesk {
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
         withExtendedLifetime((delegate, lock)) { app.run() }
+    }
+
+    private static func launchDesktopWrapper(title: String, open: @escaping @MainActor () async throws -> Void) -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await open(); exit(0) }
+            catch {
+                let alert = NSAlert()
+                alert.messageText = title
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+                exit(1)
+            }
+        }
+        app.run()
+        exit(0)
     }
 }
 
@@ -165,7 +177,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func updateIcon() {
-        let s = session.health
+        let s = session.overallHealth
         let notice = session.protectionNotice
         let title = notice?.title ?? s.title
         let colors: [Health: NSColor] = [
@@ -229,7 +241,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             present(workspace)
             return
         }
-        let window = makeWindow(title: "RelayDesk", width: 720, height: 520, controller: workspaceController())
+        let window = makeWindow(title: "RelayDesk", width: 780, height: 580, controller: workspaceController())
         workspace = window
         present(window)
     }

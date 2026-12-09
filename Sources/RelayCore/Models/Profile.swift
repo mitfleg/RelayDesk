@@ -1,17 +1,42 @@
 import Foundation
 import Darwin
 
-public enum ServerUse: String, Codable, CaseIterable, Identifiable, Sendable {
-    case claude, gemini, both
+public enum ProxyService: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case claude, antigravity, bb
 
     public var id: Self { self }
-    public var supportsClaude: Bool { self == .claude || self == .both }
-    public var supportsGemini: Bool { self == .gemini || self == .both }
     public var title: String {
         switch self {
         case .claude: return "Claude"
-        case .gemini: return "Gemini (Antigravity)"
-        case .both: return "Claude и Gemini"
+        case .antigravity: return "Antigravity"
+        case .bb: return "BB"
+        }
+    }
+    public var tag: String {
+        switch self {
+        case .claude: return "CLAUDE"
+        case .antigravity: return "ANTIGRAVITY"
+        case .bb: return "BB"
+        }
+    }
+    public var port: Int {
+        switch self {
+        case .claude: return Ports.local
+        case .antigravity: return Ports.gemini
+        case .bb: return Ports.bb
+        }
+    }
+    public var proxyURL: String { "http://127.0.0.1:\(port)" }
+}
+
+private enum LegacyServerUse: String, Codable {
+    case claude, gemini, both
+
+    var services: Set<ProxyService> {
+        switch self {
+        case .claude: return [.claude]
+        case .gemini: return [.antigravity, .bb]
+        case .both: return [.claude, .antigravity, .bb]
         }
     }
 }
@@ -25,16 +50,17 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var egressIP: String?
     public var identityFile: String?
     public var hostPin: String?
-    public var use: ServerUse
+    public var services: Set<ProxyService>
     public init(id: String = UUID().uuidString, name: String, host: String, username: String,
                 sshPort: Int = 22, egressIP: String? = nil, identityFile: String? = nil, hostPin: String? = nil,
-                use: ServerUse = .claude) {
+                services: Set<ProxyService> = [.claude]) {
         self.id = id; self.name = name; self.host = host; self.username = username
         self.sshPort = sshPort; self.egressIP = egressIP; self.identityFile = identityFile; self.hostPin = hostPin
-        self.use = use
+        self.services = services
     }
+    public func supports(_ service: ProxyService) -> Bool { services.contains(service) }
     private enum CodingKeys: String, CodingKey {
-        case id, name, host, username, sshPort, egressIP, identityFile, hostPin, use
+        case id, name, host, username, sshPort, egressIP, identityFile, hostPin, services, use
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -46,13 +72,33 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         egressIP = try c.decodeIfPresent(String.self, forKey: .egressIP)
         identityFile = try c.decodeIfPresent(String.self, forKey: .identityFile)
         hostPin = try c.decodeIfPresent(String.self, forKey: .hostPin)
-        use = try c.decodeIfPresent(ServerUse.self, forKey: .use) ?? .claude
+        if let decodedServices = try c.decodeIfPresent(Set<ProxyService>.self, forKey: .services) {
+            services = decodedServices
+        } else if let legacyUse = try c.decodeIfPresent(LegacyServerUse.self, forKey: .use) {
+            services = legacyUse.services
+        } else {
+            services = [.claude]
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(host, forKey: .host)
+        try c.encode(username, forKey: .username)
+        try c.encode(sshPort, forKey: .sshPort)
+        try c.encodeIfPresent(egressIP, forKey: .egressIP)
+        try c.encodeIfPresent(identityFile, forKey: .identityFile)
+        try c.encodeIfPresent(hostPin, forKey: .hostPin)
+        let sorted = ProxyService.allCases.filter { services.contains($0) }
+        try c.encode(sorted, forKey: .services)
     }
     public var endpoint: String { (host.contains(":") ? "[\(host)]" : host) + (sshPort == 22 ? "" : ":\(sshPort)") }
     public var destination: String { "\(username)@\(endpoint)" }
     public var valid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && InputRules.host(host)
         && InputRules.username(username) && (1...65535).contains(sshPort)
+        && !services.isEmpty
         && (egressIP == nil || InputRules.ip(egressIP!)) && (hostPin == nil || HostKey.validBlob(hostPin!))
         && (identityFile == nil || (identityFile!.hasPrefix("/") && !identityFile!.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)))
     }
@@ -65,37 +111,86 @@ public struct Profiles: Codable, Equatable, Sendable {
     public var backupID: String?
     public var geminiID: String?
     public var geminiBackupID: String?
+    public var bbID: String?
+    public var bbBackupID: String?
     public var active: Profile? { servers.first { $0.id == activeID } }
     public var backup: Profile? { servers.first { $0.id == backupID } }
     public var gemini: Profile? { servers.first { $0.id == geminiID } }
     public var geminiBackup: Profile? { servers.first { $0.id == geminiBackupID } }
-    public var availableBackups: [Profile] {
-        availableBackups(for: active, backupID: backupID, supports: \.use.supportsClaude)
+    public var bb: Profile? { servers.first { $0.id == bbID } }
+    public var bbBackup: Profile? { servers.first { $0.id == bbBackupID } }
+
+    public func activeID(for service: ProxyService) -> String? {
+        switch service {
+        case .claude: return activeID
+        case .antigravity: return geminiID
+        case .bb: return bbID
+        }
     }
-    public var availableGeminiBackups: [Profile] {
-        availableBackups(for: gemini, backupID: geminiBackupID, supports: \.use.supportsGemini)
+
+    public mutating func setActiveID(_ id: String?, for service: ProxyService) {
+        switch service {
+        case .claude: activeID = id
+        case .antigravity: geminiID = id
+        case .bb: bbID = id
+        }
     }
-    private func availableBackups(for active: Profile?, backupID: String?, supports: KeyPath<Profile, Bool>) -> [Profile] {
-        servers.filter { server in
-            guard server[keyPath: supports] else { return false }
+
+    public func backupID(for service: ProxyService) -> String? {
+        switch service {
+        case .claude: return backupID
+        case .antigravity: return geminiBackupID
+        case .bb: return bbBackupID
+        }
+    }
+
+    public mutating func setBackupID(_ id: String?, for service: ProxyService) {
+        switch service {
+        case .claude: backupID = id
+        case .antigravity: geminiBackupID = id
+        case .bb: bbBackupID = id
+        }
+    }
+
+    public func active(for service: ProxyService) -> Profile? {
+        guard let id = activeID(for: service) else { return nil }
+        return servers.first { $0.id == id }
+    }
+
+    public func backup(for service: ProxyService) -> Profile? {
+        guard let id = backupID(for: service) else { return nil }
+        return servers.first { $0.id == id }
+    }
+
+    public var availableBackups: [Profile] { availableBackups(for: .claude) }
+    public var availableGeminiBackups: [Profile] { availableBackups(for: .antigravity) }
+    public var availableBBBackups: [Profile] { availableBackups(for: .bb) }
+
+    public func availableBackups(for service: ProxyService) -> [Profile] {
+        let current = active(for: service)
+        let currentBackupID = backupID(for: service)
+        return servers.filter { server in
+            guard server.supports(service) else { return false }
             guard server.egressIP != nil else { return false }
-            guard let active else { return true }
-            if server.id == active.id { return server.id == backupID }
-            return server.host.caseInsensitiveCompare(active.host) != .orderedSame || server.sshPort != active.sshPort
+            guard let current else { return true }
+            if server.id == current.id { return server.id == currentBackupID }
+            return server.host.caseInsensitiveCompare(current.host) != .orderedSame || server.sshPort != current.sshPort
         }
     }
 
     public init(activeID: String? = nil, servers: [Profile] = [], legacyTunnel: Bool? = nil, backupID: String? = nil,
-                geminiID: String? = nil, geminiBackupID: String? = nil) {
+                geminiID: String? = nil, geminiBackupID: String? = nil,
+                bbID: String? = nil, bbBackupID: String? = nil) {
         self.activeID = activeID; self.servers = servers; self.legacyTunnel = legacyTunnel; self.backupID = backupID
         self.geminiID = geminiID; self.geminiBackupID = geminiBackupID
+        self.bbID = bbID; self.bbBackupID = bbBackupID
     }
     public var valid: Bool {
         servers.allSatisfy(\.valid) && Set(servers.map(\.id)).count == servers.count
-            && (activeID == nil || active?.use.supportsClaude == true)
-            && (backupID == nil || backup?.use.supportsClaude == true)
-            && (geminiID == nil || gemini?.use.supportsGemini == true)
-            && (geminiBackupID == nil || geminiBackup?.use.supportsGemini == true)
+            && ProxyService.allCases.allSatisfy { service in
+                (activeID(for: service) == nil || active(for: service)?.supports(service) == true)
+                && (backupID(for: service) == nil || backup(for: service)?.supports(service) == true)
+            }
     }
 }
 
@@ -143,9 +238,11 @@ public struct RelayError: LocalizedError, Sendable {
 public enum Ports {
     public static let local = 18889
     public static let gemini = 18890
+    public static let bb = 18893
     public static let remote = 8888
     public static let proxy = "http://127.0.0.1:\(local)"
     public static let geminiProxy = "http://127.0.0.1:\(gemini)"
+    public static let bbProxy = "http://127.0.0.1:\(bb)"
     public static let pac = "http://127.0.0.1:18777/claude.pac"
     public static let egressURL = "https://api4.ipify.org"
     public static let egress6URL = "https://api6.ipify.org"

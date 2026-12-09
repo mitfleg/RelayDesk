@@ -64,6 +64,7 @@ final class Session: ObservableObject {
     @Published var profiles = Profiles()
     @Published var snapshot: Snapshot?
     @Published var geminiSnapshot: Snapshot?
+    @Published var bbSnapshot: Snapshot?
     @Published var activity: String?
     @Published var reconnecting = false
     @Published var refreshing = false
@@ -88,8 +89,10 @@ final class Session: ObservableObject {
     private var networkAvailable = false
     private var failover = FailoverPolicy()
     private var geminiFailover = FailoverPolicy()
+    private var bbFailover = FailoverPolicy()
     private var tunnelRecovery = TunnelRecoveryPolicy()
     private var geminiRecovery = TunnelRecoveryPolicy()
+    private var bbRecovery = TunnelRecoveryPolicy()
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     var styleChanged: (() -> Void)?
@@ -101,11 +104,19 @@ final class Session: ObservableObject {
         power = ProxyPower(paths: paths)
         claudeGuard = ClaudeGuard(paths: paths, demo: demo)
         if demo {
-            let a = Profile(id: "sample-a", name: "Франкфурт", host: "203.0.113.42", username: "admin", egressIP: "203.0.113.42")
-            let b = Profile(id: "sample-b", name: "Хельсинки", host: "198.51.100.24", username: "relay", egressIP: "198.51.100.24")
-            profiles = Profiles(activeID: a.id, servers: [a, b])
+            let a = Profile(id: "sample-a", name: "Франкфурт", host: "203.0.113.42", username: "admin",
+                            egressIP: "203.0.113.42", services: [.claude, .antigravity])
+            let b = Profile(id: "sample-b", name: "Хельсинки", host: "198.51.100.24", username: "relay",
+                            egressIP: "198.51.100.24", services: [.claude, .antigravity, .bb])
+            profiles = Profiles(activeID: a.id, servers: [a, b], geminiID: a.id, bbID: b.id)
             snapshot = Snapshot(agentRunning: true, listener: true,
                 probe: Probe(proxyResponded: true, ip: a.egressIP, milliseconds: 126, detail: "HTTPS через локальный прокси"),
+                routes: Routes(codeConfigured: true), health: .connected)
+            geminiSnapshot = Snapshot(agentRunning: true, listener: true,
+                probe: Probe(proxyResponded: true, ip: a.egressIP, milliseconds: 132, detail: "HTTPS через локальный прокси"),
+                routes: Routes(codeConfigured: true), health: .connected)
+            bbSnapshot = Snapshot(agentRunning: true, listener: true,
+                probe: Probe(proxyResponded: true, ip: b.egressIP, milliseconds: 98, detail: "HTTPS через локальный прокси"),
                 routes: Routes(codeConfigured: true), health: .connected)
         } else {
             theme = Theme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .dark
@@ -144,6 +155,39 @@ final class Session: ObservableObject {
         if suspended { return .paused }
         return geminiSnapshot?.health ?? .checking
     }
+    var bbHealth: Health {
+        if reconnecting { return .reconnecting }
+        if suspended { return .paused }
+        return bbSnapshot?.health ?? .checking
+    }
+    func health(for service: ProxyService) -> Health {
+        switch service {
+        case .claude: return health
+        case .antigravity: return geminiHealth
+        case .bb: return bbHealth
+        }
+    }
+    func snapshot(for service: ProxyService) -> Snapshot? {
+        switch service {
+        case .claude: return snapshot
+        case .antigravity: return geminiSnapshot
+        case .bb: return bbSnapshot
+        }
+    }
+    var overallHealth: Health {
+        if reconnecting { return .reconnecting }
+        if suspended { return .paused }
+        if blocked { return .degraded }
+        var activeStates: [Health] = []
+        if profiles.active != nil { activeStates.append(health) }
+        if profiles.gemini != nil { activeStates.append(geminiHealth) }
+        if profiles.bb != nil { activeStates.append(bbHealth) }
+        guard !activeStates.isEmpty else { return snapshot?.health ?? .idle }
+        for state: Health in [.disconnected, .degraded, .reconnecting, .checking, .connected] {
+            if activeStates.contains(state) { return state }
+        }
+        return .idle
+    }
 
     func start() {
         guard !demo else { statusChanged?(); return }
@@ -175,10 +219,13 @@ final class Session: ObservableObject {
                             if self.networkAvailable != available {
                                 self.failover = FailoverPolicy()
                                 self.geminiFailover = FailoverPolicy()
+                                self.bbFailover = FailoverPolicy()
                             }
                             self.networkAvailable = available
                             RelayLog.lifecycle.notice("Network path updated; online=\(available)")
-                            self.invalidateGuardRoute()
+                            if !available {
+                                self.invalidateGuardRoute()
+                            }
                             self.refresh()
                         }
                     }
@@ -208,11 +255,19 @@ final class Session: ObservableObject {
         let epoch = routeEpoch
         let probeStart = ContinuousClock.now
         Task {
-            let (result, geminiResult) = await Task.detached(priority: .utility) {
-                (Monitor.measure(db, paths), db.gemini == nil ? nil : Monitor.measureGemini(db))
+            defer { refreshing = false }
+            async let claudeTask = Task.detached(priority: .utility) { Monitor.measure(db, paths) }.value
+            async let geminiTask = Task.detached(priority: .utility) {
+                db.gemini == nil ? nil : Monitor.measureGemini(db)
             }.value
-            refreshing = false
+            async let bbTask = Task.detached(priority: .utility) {
+                db.bb == nil ? nil : Monitor.measureBB(db)
+            }.value
+
+            let result = await claudeTask
             guard db == profiles, epoch == routeEpoch, !reconnecting, !suspended, !shuttingDown else {
+                _ = await (geminiTask, bbTask)
+                refreshing = false
                 refresh()
                 return
             }
@@ -221,12 +276,22 @@ final class Session: ObservableObject {
                 RelayLog.lifecycle.notice("Proxy health=\(result.health.rawValue, privacy: .public) ssh=\(result.agentRunning) listener=\(result.listener) connect=\(result.probe.proxyResponded) ipReceived=\(hasIP) · \(result.probe.detail, privacy: .public)")
             }
             snapshot = result
-            geminiSnapshot = geminiResult
             claudeGuard.update(with: result, profiles: db, collectedSince: probeStart, online: networkAvailable)
+            statusChanged?()
+
+            let (geminiResult, bbResult) = await (geminiTask, bbTask)
+            guard db == profiles, epoch == routeEpoch, !reconnecting, !suspended, !shuttingDown else {
+                refreshing = false
+                refresh()
+                return
+            }
+            geminiSnapshot = geminiResult
+            bbSnapshot = bbResult
             statusChanged?()
             evaluateNotification(result)
             checkRecovery(after: result)
             if let geminiResult { checkGeminiRecovery(after: geminiResult) }
+            if let bbResult { checkBBRecovery(after: bbResult) }
         }
     }
 
@@ -256,19 +321,24 @@ final class Session: ObservableObject {
         guard !demo else { throw RelayError("В тестовом режиме используются демонстрационные профили.") }
         guard !suspended else { throw RelayError("Сначала включите прокси.") }
         var to = proposed
-        if let id = to.backupID, !to.availableBackups.contains(where: { $0.id == id }) { to.backupID = nil }
-        if let id = to.geminiBackupID, !to.availableGeminiBackups.contains(where: { $0.id == id }) { to.geminiBackupID = nil }
+        for service in ProxyService.allCases {
+            if let id = to.backupID(for: service), !to.availableBackups(for: service).contains(where: { $0.id == id }) {
+                to.setBackupID(nil, for: service)
+            }
+        }
         let from = profiles, tunnel = self.tunnel
         guard !blocked, from.valid, to.valid else { throw RelayError("Профили недоступны.") }
         let switchTarget = from.active?.id != to.active?.id ||
             from.active.map { Connection($0) } != to.active.map { Connection($0) } ||
             from.gemini?.id != to.gemini?.id ||
-            from.gemini.map { Connection($0) } != to.gemini.map { Connection($0) }
+            from.gemini.map { Connection($0) } != to.gemini.map { Connection($0) } ||
+            from.bb?.id != to.bb?.id ||
+            from.bb.map { Connection($0) } != to.bb.map { Connection($0) }
         if switchTarget || from.active?.egressIP != to.active?.egressIP {
             invalidateGuardRoute()
         }
         reconnecting = switchTarget
-        if switchTarget { snapshot = nil; geminiSnapshot = nil; statusChanged?() }
+        if switchTarget { snapshot = nil; geminiSnapshot = nil; bbSnapshot = nil; statusChanged?() }
         defer { reconnecting = false; statusChanged?() }
         let destination = to
         try await Task.detached(priority: .utility) { try tunnel.change(from: from, to: destination) }.value
@@ -277,35 +347,38 @@ final class Session: ObservableObject {
         detail = success
     }
 
-    func select(_ server: Profile, for use: ServerUse) {
-        guard use != .both else { return }
+    func select(_ server: Profile, for service: ProxyService) {
         var next = profiles
-        if use == .gemini { next.geminiID = server.id } else { next.activeID = server.id }
-        perform("Подключаем \(server.name) для \(use.title)") {
-            try await self.change(next, success: "«\(server.name)» подключён для \(use.title).")
+        next.setActiveID(server.id, for: service)
+        perform("Подключаем \(server.name) для \(service.title)") {
+            try await self.change(next, success: "«\(server.name)» подключён для \(service.title).")
         }
     }
 
-    func setBackup(_ id: String?) {
-        guard id != profiles.backupID else { return }
-        guard id == nil || profiles.availableBackups.contains(where: { $0.id == id }) else { return }
+    func setBackup(_ id: String?, for service: ProxyService = .claude) {
+        guard id != profiles.backupID(for: service) else { return }
+        guard id == nil || profiles.availableBackups(for: service).contains(where: { $0.id == id }) else { return }
         var next = profiles
-        next.backupID = id
-        perform("Сохраняем резервное подключение") {
-            try await self.change(next, success: id == nil ? "Автопереключение выключено." : "Резервный VPS сохранён.")
-            self.failover = FailoverPolicy()
+        next.setBackupID(id, for: service)
+        let title = service == .claude ? "резервное подключение" : "резерв \(service.title)"
+        perform("Сохраняем \(title)") {
+            let msg: String
+            if service == .claude {
+                msg = id == nil ? "Автопереключение выключено." : "Резервный VPS сохранён."
+            } else {
+                msg = id == nil ? "Резерв \(service.title) выключен." : "Резерв \(service.title) сохранён."
+            }
+            try await self.change(next, success: msg)
+            switch service {
+            case .claude: self.failover = FailoverPolicy()
+            case .antigravity: self.geminiFailover = FailoverPolicy()
+            case .bb: self.bbFailover = FailoverPolicy()
+            }
         }
     }
 
-    func setGeminiBackup(_ id: String?) {
-        guard id != profiles.geminiBackupID else { return }
-        guard id == nil || profiles.availableGeminiBackups.contains(where: { $0.id == id }) else { return }
-        var next = profiles; next.geminiBackupID = id
-        perform("Сохраняем резерв Gemini") {
-            try await self.change(next, success: id == nil ? "Резерв Gemini выключен." : "Резерв Gemini сохранён.")
-            self.geminiFailover = FailoverPolicy()
-        }
-    }
+    func setGeminiBackup(_ id: String?) { setBackup(id, for: .antigravity) }
+    func setBBBackup(_ id: String?) { setBackup(id, for: .bb) }
 
     private func checkRecovery(after result: Snapshot) {
         guard activity == nil else { return }
@@ -329,27 +402,44 @@ final class Session: ObservableObject {
     }
 
     private func checkGeminiRecovery(after result: Snapshot) {
-        guard activity == nil else { return }
+        checkSecondaryRecovery(service: .antigravity, after: result, failover: &geminiFailover, recovery: &geminiRecovery)
+    }
+
+    private func checkBBRecovery(after result: Snapshot) {
+        checkSecondaryRecovery(service: .bb, after: result, failover: &bbFailover, recovery: &bbRecovery)
+    }
+
+    private func checkSecondaryRecovery(service: ProxyService, after result: Snapshot,
+                                        failover: inout FailoverPolicy,
+                                        recovery: inout TunnelRecoveryPolicy) {
+        guard activity == nil, service != .claude else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if let backup = geminiFailover.candidate(in: profiles, after: result, at: now,
-                                                 networkAvailable: networkAvailable, use: .gemini) {
-            var next = profiles; next.geminiID = backup.id
-            perform("Проверяем резерв Gemini") {
-                try await self.change(next, success: "Gemini переключён на резерв «\(backup.name)».")
+        if let backup = failover.candidate(in: profiles, after: result, at: now,
+                                           networkAvailable: networkAvailable, service: service) {
+            var next = profiles
+            next.setActiveID(backup.id, for: service)
+            perform("Проверяем резерв \(service.title)") {
+                try await self.change(next, success: "\(service.title) переключён на резерв «\(backup.name)».")
             }
             return
         }
-        if geminiRecovery.shouldAttempt(for: profiles.gemini, after: result, at: now,
-                                        networkAvailable: networkAvailable), let active = profiles.gemini {
+        if recovery.shouldAttempt(for: profiles.active(for: service), after: result, at: now,
+                                  networkAvailable: networkAvailable), let active = profiles.active(for: service) {
             let db = profiles, tunnel = self.tunnel, provisioner = self.provisioner
-            perform("Восстанавливаем туннель Gemini") {
+            perform("Восстанавливаем туннель \(service.title)") {
                 try await Task.detached(priority: .utility) {
                     try provisioner.test(active).require(active.egressIP)
                 }.value
                 guard self.profiles == db, self.networkAvailable else { return }
-                try await Task.detached(priority: .utility) { try tunnel.reconnectGemini(db, verifyEgress: true) }.value
-                self.geminiSnapshot = nil
-                self.detail = "Туннель Gemini восстановлен. Исходящий IP подтверждён."
+                try await Task.detached(priority: .utility) {
+                    if service == .antigravity {
+                        try tunnel.reconnectGemini(db, verifyEgress: true)
+                    } else {
+                        try tunnel.reconnectBB(db, verifyEgress: true)
+                    }
+                }.value
+                if service == .antigravity { self.geminiSnapshot = nil } else { self.bbSnapshot = nil }
+                self.detail = "Туннель \(service.title) восстановлен. Исходящий IP подтверждён."
             }
         }
     }
@@ -381,10 +471,15 @@ final class Session: ObservableObject {
     func remove(_ server: Profile, replacement: Profile?) {
         var next = profiles
         next.servers.removeAll { $0.id == server.id }
-        if next.activeID == server.id { next.activeID = replacement?.use.supportsClaude == true ? replacement?.id : nil }
-        if next.geminiID == server.id { next.geminiID = replacement?.use.supportsGemini == true ? replacement?.id : nil }
-        if next.backupID == server.id { next.backupID = nil }
-        if next.geminiBackupID == server.id { next.geminiBackupID = nil }
+        for service in ProxyService.allCases {
+            if next.activeID(for: service) == server.id {
+                let candidate = replacement?.supports(service) == true ? replacement?.id : nil
+                next.setActiveID(candidate, for: service)
+            }
+            if next.backupID(for: service) == server.id {
+                next.setBackupID(nil, for: service)
+            }
+        }
         perform("Удаляем «\(server.name)»") {
             try await self.change(next, success: "Сервер «\(server.name)» удалён с этого Mac.")
         }
@@ -407,7 +502,7 @@ final class Session: ObservableObject {
         perform(suspended ? "Включаем прокси" : "Перезапускаем SSH-туннель") {
             self.invalidateGuardRoute()
             self.reconnecting = true; self.statusChanged?()
-            defer { self.reconnecting = false; self.snapshot = nil; self.statusChanged?() }
+            defer { self.reconnecting = false; self.snapshot = nil; self.geminiSnapshot = nil; self.bbSnapshot = nil; self.statusChanged?() }
             let tunnel = self.tunnel, db = self.profiles, power = self.power
             if self.suspended {
                 try await Task.detached(priority: .utility) { try power.resume(db) }.value
@@ -416,6 +511,7 @@ final class Session: ObservableObject {
                 try await Task.detached(priority: .utility) {
                     if db.active != nil { try tunnel.reconnect(db) }
                     if db.gemini != nil { try tunnel.reconnectGemini(db) }
+                    if db.bb != nil { try tunnel.reconnectBB(db) }
                 }.value
             }
         }
@@ -462,9 +558,9 @@ final class Session: ObservableObject {
     }
 
     func copyDiagnostics() -> Bool {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.6"
-        let text = DiagnosticReport.text(version: version, health: health, profiles: profiles, snapshot: snapshot,
-                                         geminiSnapshot: geminiSnapshot)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.16"
+        let text = DiagnosticReport.text(version: version, health: overallHealth, profiles: profiles, snapshot: snapshot,
+                                         geminiSnapshot: geminiSnapshot, bbSnapshot: bbSnapshot)
         NSPasteboard.general.clearContents()
         let written = NSPasteboard.general.setString(text, forType: .string)
         if !written { error = "Не удалось скопировать диагностику." }
@@ -549,6 +645,20 @@ final class Session: ObservableObject {
             arguments.append(protected ? "https://claude.ai/" : Ports.egressURL)
             config.arguments = arguments
             _ = try await NSWorkspace.shared.openApplication(at: chrome, configuration: config)
+        }
+    }
+
+    func openAntigravity() {
+        guard !demo, !suspended else { return }
+        perform("Открываем Antigravity через прокси") {
+            try await ProtectedGemini.openDesktop()
+        }
+    }
+
+    func openBB() {
+        guard !demo, !suspended else { return }
+        perform("Открываем BB через прокси") {
+            try await ProtectedGemini.openBB()
         }
     }
 

@@ -16,5 +16,7 @@ done
 if [[ "$removed" = true ]]; then
     print 'Перезапустите открытые Chrome и Claude Desktop для восстановления обычного маршрута.'
 fi
-/bin/rm -rf -- "$app"
-print 'RelayDesk удалён. Туннель SSH, PAC, профили и ключи сохранены.'
+/bin/rm -rf -- "$app" \
+    "$HOME/Applications/Antigravity via RelayDesk.app" \
+    "$HOME/Applications/BB via RelayDesk.app"
+print 'RelayDesk и лаунчеры удалены. Туннель SSH, PAC, профили и ключи сохранены.'

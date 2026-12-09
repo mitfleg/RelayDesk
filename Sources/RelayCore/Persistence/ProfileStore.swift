@@ -4,6 +4,7 @@ public struct Paths: Sendable {
     public static let legacyTunnelLabel = "com.mitfleg.claude-tunnel"
     public static let tunnelLabel = "app.relaydesk.tunnel"
     public static let geminiTunnelLabel = "app.relaydesk.gemini-tunnel"
+    public static let bbTunnelLabel = "app.relaydesk.bb-tunnel"
     public static let legacyPACLabel = "com.mitfleg.claude-pac"
     public let home: URL
     public let root: URL
@@ -14,6 +15,7 @@ public struct Paths: Sendable {
     public var db: URL { root.appendingPathComponent("profiles.json") }
     public var journal: URL { root.appendingPathComponent("switch-journal.json") }
     public var geminiPlist: URL { home.appendingPathComponent("Library/LaunchAgents/\(Self.geminiTunnelLabel).plist") }
+    public var bbPlist: URL { home.appendingPathComponent("Library/LaunchAgents/\(Self.bbTunnelLabel).plist") }
     public var previousTunnel: URL { root.appendingPathComponent("previous-tunnel.plist") }
     public var legacyDB: URL { home.appendingPathComponent("Library/Application Support/ClaudeProxyMonitor/servers.json") }
     public var claudeConfig: URL { home.appendingPathComponent(".claude/settings.json") }

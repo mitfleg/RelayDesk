@@ -42,11 +42,18 @@ public enum Monitor {
     }
 
     public static func measureGemini(_ db: Profiles) -> Snapshot {
-        let agent = Launchd().running(Paths.geminiTunnelLabel)
-        let listener = Run.call("/usr/bin/nc", ["-z", "-G", "1", "127.0.0.1", String(Ports.gemini)], timeout: 2).ok
-        let active = db.gemini
-        let probe = listener && active != nil ? Probe.monitor(port: Ports.gemini, expectedIP: active?.egressIP) :
-            Probe(proxyResponded: false, ip: nil, milliseconds: nil, detail: "На порту Gemini нет активного прокси.")
+        measureService(db.gemini, label: Paths.geminiTunnelLabel, port: Ports.gemini, serviceName: "Antigravity")
+    }
+
+    public static func measureBB(_ db: Profiles) -> Snapshot {
+        measureService(db.bb, label: Paths.bbTunnelLabel, port: Ports.bb, serviceName: "BB")
+    }
+
+    private static func measureService(_ active: Profile?, label: String, port: Int, serviceName: String) -> Snapshot {
+        let agent = Launchd().running(label)
+        let listener = Run.call("/usr/bin/nc", ["-z", "-G", "1", "127.0.0.1", String(port)], timeout: 2).ok
+        let probe = listener && active != nil ? Probe.monitor(port: port, expectedIP: active?.egressIP) :
+            Probe(proxyResponded: false, ip: nil, milliseconds: nil, detail: "На порту \(serviceName) нет активного прокси.")
         var reachable: Bool?
         if let active, probe.ip == nil {
             reachable = Run.call("/usr/bin/nc", ["-z", "-G", "3", "-w", "3", active.host, String(active.sshPort)], timeout: 5).ok

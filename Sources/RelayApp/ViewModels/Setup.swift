@@ -4,7 +4,7 @@ import Network
 
 @MainActor
 final class Setup: ObservableObject {
-    enum Field: Hashable { case name, host, port, user, password, key, sudo, egress }
+    enum Field: Hashable { case name, host, port, user, services, password, key, sudo, egress }
     enum Method: String, CaseIterable, Identifiable {
         case password = "Пароль", key = "SSH-ключ"
         var id: Self { self }
@@ -14,7 +14,7 @@ final class Setup: ObservableObject {
     @Published var port: String
     @Published var user: String
     @Published var egress: String
-    @Published var use: ServerUse
+    @Published var services: Set<ProxyService>
     @Published var method: Method = .password
     @Published var password = ""
     @Published var sudo = ""
@@ -40,7 +40,7 @@ final class Setup: ObservableObject {
         self.session = session; original = profile
         name = profile?.name ?? ""; host = profile?.host ?? ""; port = profile.map { String($0.sshPort) } ?? "22"
         user = profile?.username ?? "root"; egress = profile?.egressIP ?? ""
-        use = profile?.use ?? .claude
+        services = profile?.services ?? [.claude]
     }
 
     func submit() {
@@ -55,12 +55,13 @@ final class Setup: ObservableObject {
         if !InputRules.host(host) { fieldErrors[.host] = "Введите IPv4, IPv6 или имя хоста." }
         if port.map({ (1...65535).contains($0) }) != true { fieldErrors[.port] = "Допустим порт от 1 до 65535." }
         if !InputRules.username(user) { fieldErrors[.user] = "Введите имя пользователя SSH латиницей." }
+        if services.isEmpty { fieldErrors[.services] = "Выберите хотя бы один сервис." }
         if !egress.isEmpty && !InputRules.ip(egress) { fieldErrors[.egress] = "Введите корректный IP или оставьте поле пустым." }
         guard fieldErrors.isEmpty, let port else { return }
 
         if !reprovision, var original, original.host == host, original.sshPort == port, original.username == user {
             original.name = name
-            original.use = use
+            original.services = services
             let expected = egress.isEmpty ? nil : egress
             if original.egressIP != expected {
                 original.egressIP = expected
@@ -87,7 +88,7 @@ final class Setup: ObservableObject {
         if !sudo.isEmpty && !InputRules.secret(sudo) { fieldErrors[.sudo] = "Введите пароль без переносов строк." }
         guard fieldErrors.isEmpty else { return }
         let p = Profile(id: original?.id ?? UUID().uuidString, name: name, host: host, username: user, sshPort: port,
-                        egressIP: egress.isEmpty ? nil : egress, use: use)
+                        egressIP: egress.isEmpty ? nil : egress, services: services)
         auth = method == .password ? .password(password) : .key(path)
         sudoPassword = p.username == "root" ? nil : (!sudo.isEmpty ? sudo : method == .password ? password : nil)
         candidate = p
@@ -159,16 +160,15 @@ final class Setup: ObservableObject {
         var updated = session.profiles
         if let index = updated.servers.firstIndex(where: { $0.id == profile.id }) { updated.servers[index] = profile }
         else { updated.servers.append(profile) }
-        if !profile.use.supportsClaude {
-            if updated.activeID == profile.id { updated.activeID = nil }
-            if updated.backupID == profile.id { updated.backupID = nil }
+        for service in ProxyService.allCases {
+            if !profile.supports(service) {
+                if updated.activeID(for: service) == profile.id { updated.setActiveID(nil, for: service) }
+                if updated.backupID(for: service) == profile.id { updated.setBackupID(nil, for: service) }
+            }
+            if updated.activeID(for: service) == nil && profile.supports(service) {
+                updated.setActiveID(profile.id, for: service)
+            }
         }
-        if !profile.use.supportsGemini {
-            if updated.geminiID == profile.id { updated.geminiID = nil }
-            if updated.geminiBackupID == profile.id { updated.geminiBackupID = nil }
-        }
-        if updated.activeID == nil && profile.use.supportsClaude { updated.activeID = profile.id }
-        if updated.geminiID == nil && profile.use.supportsGemini { updated.geminiID = profile.id }
         try await session.change(updated, success: "Saved \(profile.name).")
         clearCredentials()
         stage = .ready; complete = true

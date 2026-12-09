@@ -54,7 +54,7 @@ final class StatusPanel: NSPanel {
         } else if !screen.frame.intersects(anchor) {
             anchor = NSRect(x: screen.visibleFrame.maxX, y: screen.visibleFrame.maxY, width: 0, height: 0)
         }
-        let preferred = NSSize(width: 414, height: 520)
+        let preferred = NSSize(width: 452, height: 576)
         setFrame(Self.placement(anchor: anchor, visible: screen.visibleFrame, preferred: preferred), display: true)
         makeKeyAndOrderFront(nil)
         guard localEvents == nil else { return }

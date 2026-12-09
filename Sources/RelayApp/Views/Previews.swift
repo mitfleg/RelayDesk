@@ -10,14 +10,17 @@ enum Previews {
         for scheme: ColorScheme in [.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
             let view = Dashboard(model: session, showServers: {}, showSettings: {}, addServer: {}, dismiss: {})
-                .frame(width: 414, height: 520)
+                .frame(width: 452, height: 576)
             try export(view.environment(\.colorScheme, scheme), to: directory.appendingPathComponent("dashboard-\(name).png"))
         }
         try export(Workspace(model: session, page: .constant(.servers), setup: { _ in })
-            .frame(width: 720, height: 490).environment(\.colorScheme, .dark),
+            .frame(width: 780, height: 580).environment(\.colorScheme, .dark),
             to: directory.appendingPathComponent("servers-dark.png"))
+        try export(Workspace(model: session, page: .constant(.settings), setup: { _ in })
+            .frame(width: 780, height: 640).environment(\.colorScheme, .dark),
+            to: directory.appendingPathComponent("settings-dark.png"))
         try export(SetupView(model: Setup(session: session), close: {})
-            .frame(width: 605, height: 625).environment(\.colorScheme, .light),
+            .frame(width: 610, height: 650).environment(\.colorScheme, .light),
             to: directory.appendingPathComponent("setup-light.png"))
     }
 

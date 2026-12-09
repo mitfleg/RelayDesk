@@ -31,6 +31,7 @@ final class ClaudeGuard: ObservableObject {
     private var runID: UUID?
     private var gatewayPort: UInt16?
     private var lastNotice: Date?
+    private var consecutiveUnverified = 0
     var onStart: (() -> Void)?
 
     init(paths: Paths, demo: Bool) {
@@ -90,11 +91,13 @@ final class ClaudeGuard: ObservableObject {
         runID = nil
         gatewayPort = nil
         lastNotice = nil
+        consecutiveUnverified = 0
         if !demo { try? FileManager.default.removeItem(at: GuardEndpoint.location(paths)) }
         status = .off
     }
 
     func revoke() {
+        consecutiveUnverified = 0
         gateway?.revoke()
         if status == .allowed { status = .checking }
     }
@@ -102,15 +105,28 @@ final class ClaudeGuard: ObservableObject {
     func update(with snapshot: Snapshot, profiles: Profiles, collectedSince start: ContinuousClock.Instant, online: Bool) {
         guard gatewayPort != nil, let gateway else { return }
         let verdict = online ? GuardVerdict.check(snapshot, profiles: profiles) : .unverified
-        let deadline = start.advanced(by: .seconds(12))
+        let deadline = start.advanced(by: .seconds(28))
         if verdict == .allowed, deadline > .now {
+            consecutiveUnverified = 0
             gateway.allow(until: deadline)
             status = .allowed
-        } else {
+        } else if verdict == .unknownIP {
+            consecutiveUnverified = 0
             let previous = status
             gateway.revoke()
-            status = verdict == .unknownIP ? .unknownIP : .unverified
-            if previous == .allowed || (status == .unknownIP && previous != .unknownIP) { notifyBlocked() }
+            status = .unknownIP
+            if previous != .unknownIP { notifyBlocked() }
+        } else {
+            let tunnelHealthy = online && snapshot.agentRunning && snapshot.listener
+            if tunnelHealthy && status == .allowed && consecutiveUnverified == 0 {
+                consecutiveUnverified += 1
+                return
+            }
+            consecutiveUnverified += 1
+            let previous = status
+            gateway.revoke()
+            status = .unverified
+            if previous == .allowed { notifyBlocked() }
         }
     }
 

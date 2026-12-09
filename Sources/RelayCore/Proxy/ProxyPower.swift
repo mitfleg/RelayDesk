@@ -7,12 +7,13 @@ protocol PowerAgentDriver: AgentDriver {
 
 public struct ProxyPower: Sendable {
     private enum Service: String, Codable, CaseIterable {
-        case ssh, geminiSSH, importedSSH, importedPAC
+        case ssh, geminiSSH, bbSSH, importedSSH, importedPAC
 
         var label: String {
             switch self {
             case .ssh: return Paths.tunnelLabel
             case .geminiSSH: return Paths.geminiTunnelLabel
+            case .bbSSH: return Paths.bbTunnelLabel
             case .importedSSH: return Paths.legacyTunnelLabel
             case .importedPAC: return Paths.legacyPACLabel
             }
@@ -44,7 +45,7 @@ public struct ProxyPower: Sendable {
             return
         }
 
-        let services: [Service] = (profiles.legacyTunnel == true ? [.importedSSH, .importedPAC] : [.ssh]) + [.geminiSSH]
+        let services: [Service] = (profiles.legacyTunnel == true ? [.importedSSH, .importedPAC] : [.ssh]) + [.geminiSSH, .bbSSH]
         let candidates = services.compactMap { service -> (Service, Bool)? in
             let loaded = driver.loaded(service.label)
             return loaded || FileManager.default.fileExists(atPath: plist(service).path) ? (service, loaded) : nil
@@ -85,6 +86,7 @@ public struct ProxyPower: Sendable {
         var selected = Set<Service>()
         if profiles.active != nil { selected.insert(profiles.legacyTunnel == true ? .importedSSH : .ssh) }
         if profiles.gemini != nil { selected.insert(.geminiSSH) }
+        if profiles.bb != nil { selected.insert(.bbSSH) }
         do {
             try restore(saved, selectedTunnels: selected)
             try FileManager.default.removeItem(at: stateFile)

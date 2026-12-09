@@ -13,6 +13,10 @@ struct Dashboard: View {
     private var p: Palette { Palette(scheme) }
     private var route: Routes? { model.snapshot?.routes }
     private var health: Health { model.health }
+    private var overall: Health { model.overallHealth }
+    private var activeServices: [ProxyService] {
+        ProxyService.allCases.filter { model.profiles.active(for: $0) != nil }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 18).padding(.vertical, 15)
@@ -22,11 +26,16 @@ struct Dashboard: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if model.profiles.servers.isEmpty && health == .idle {
+                    if model.profiles.servers.isEmpty && overall == .idle {
                         onboarding
                     } else {
                         connection
-                        readings
+                        if !activeServices.isEmpty {
+                            allRoutesCard
+                        }
+                        if model.profiles.active != nil {
+                            readings
+                        }
                         diagnostics
                     }
                     if let error = model.error { message(error, color: p.red, symbol: "exclamationmark.circle") }
@@ -45,54 +54,48 @@ struct Dashboard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             BrandGlyph()
             VStack(alignment: .leading, spacing: 2) {
-                Text("RelayDesk").font(.system(size: 16, weight: .semibold))
-                Text("Менеджер прокси").font(.system(size: 11, weight: .medium)).foregroundStyle(p.dim)
-            }
-            Spacer()
+                Text("RelayDesk").font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                Text("Менеджер прокси").font(.system(size: 11, weight: .medium)).foregroundStyle(p.dim).lineLimit(1)
+            }.fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 4)
             Button(action: showServers) {
                 Label("Серверы", systemImage: "server.rack")
-            }.buttonStyle(ActionStyle())
+            }.buttonStyle(ActionStyle()).fixedSize()
             Button { model.powerOffAndQuit() } label: {
                 Label("Выход", systemImage: "power")
-            }.buttonStyle(ActionStyle())
+            }.buttonStyle(ActionStyle()).fixedSize()
                 .disabled(model.activity != nil)
                 .accessibilityLabel("Выключить прокси и выйти")
                 .help("Выключить прокси и выйти")
             Button(action: dismiss) { Image(systemName: "xmark") }
-                .buttonStyle(ActionStyle())
+                .buttonStyle(ActionStyle()).fixedSize()
                 .accessibilityLabel("Закрыть панель")
                 .help("Закрыть панель (Esc)")
         }
     }
 
     private var connection: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let primaryLatency = ProxyService.allCases.compactMap { model.snapshot(for: $0)?.probe.milliseconds }.first
+        return VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 8) {
-                Image(systemName: health.icon).font(.system(size: 18, weight: .medium)).foregroundStyle(p.tone(health)).accessibilityHidden(true)
-                Text(health.title).font(.system(size: 24, weight: .semibold)).tracking(-0.7)
+                Image(systemName: overall.icon).font(.system(size: 18, weight: .medium)).foregroundStyle(p.tone(overall)).accessibilityHidden(true)
+                Text(overall.title).font(.system(size: 23, weight: .semibold)).tracking(-0.6)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                if let latency = model.snapshot?.probe.milliseconds, health != .reconnecting {
-                    Tag(title: "\(latency) мс", tone: p.tone(health)).accessibilityLabel("Время запроса: \(latency) мс")
+                if let latency = primaryLatency, overall != .reconnecting {
+                    Tag(title: "\(latency) мс", tone: p.tone(overall)).accessibilityLabel("Время запроса: \(latency) мс")
                 }
             }
-            Text(health.explanation).font(.system(size: 12)).foregroundStyle(p.dim)
+            Text(overall.explanation).font(.system(size: 12)).foregroundStyle(p.dim)
             if model.profiles.backupID != nil && model.profiles.activeID == model.profiles.backupID {
-                Label("Выбран резервный VPS", systemImage: "arrow.triangle.branch")
+                Label("Для Claude выбран резервный VPS", systemImage: "arrow.triangle.branch")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(p.blue)
             }
-            pathStrip
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
-                    MicroLabel(title: "Активный VPS")
-                    Text(model.profiles.active?.name ?? "—").font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                }
-                Spacer(minLength: 10)
-                Text(model.profiles.active?.endpoint ?? "—").font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(p.dim).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            if model.profiles.active != nil {
+                pathStrip
             }
         }.padding(13).surface(p)
     }
@@ -147,11 +150,67 @@ struct Dashboard: View {
             .accessibilityElement(children: .combine)
     }
 
+    private var allRoutesCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MicroLabel(title: "Активные маршруты")
+            ForEach(Array(activeServices.enumerated()), id: \.element) { idx, service in
+                if idx > 0 { rowDivider }
+                serviceRouteRow(for: service)
+            }
+        }.padding(12).surface(p)
+    }
+
+    private func serviceRouteRow(for service: ProxyService) -> some View {
+        let server = model.profiles.active(for: service)
+        let serviceHealth = model.health(for: service)
+        let snap = model.snapshot(for: service)
+        let accent = p.serviceTone(service)
+        let ip = serviceHealth == .reconnecting ? nil : snap?.probe.ip
+        return HStack(spacing: 10) {
+            Image(systemName: service.symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: 24, height: 24)
+                .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(service.title).font(.system(size: 12, weight: .semibold))
+                    Text("· \(server?.name ?? "—")").font(.system(size: 12)).foregroundStyle(p.dim).lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    StatusDot(color: p.tone(serviceHealth), size: 5.5)
+                    Text(ip ?? serviceHealth.title)
+                        .font(.system(size: 11, design: ip == nil ? .default : .monospaced))
+                        .foregroundStyle(ip != nil ? p.green : p.dim)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if service == .antigravity || service == .bb {
+                Button("Открыть") {
+                    if service == .antigravity { model.openAntigravity() } else { model.openBB() }
+                }
+                .buttonStyle(CompactActionStyle(tint: accent))
+                .disabled(serviceHealth != .connected || model.suspended || model.activity != nil || model.blocked)
+            } else {
+                Text(service.subtitle)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(p.quiet)
+            }
+        }.padding(.vertical, 2)
+    }
+
     private var diagnostics: some View {
         DisclosureGroup(isExpanded: $model.diagnosticsExpanded) {
             VStack(spacing: 0) {
                 entry("Ожидаемый IP", value: model.profiles.active?.egressIP ?? "—", color: p.dim, mono: true)
-                entry("Локальный адрес", value: "127.0.0.1:18889", color: p.dim, mono: true)
+                entry("Локальный Claude", value: "127.0.0.1:\(Ports.local)", color: p.dim, mono: true)
+                if model.profiles.gemini != nil {
+                    entry("Локальный Antigravity", value: "127.0.0.1:\(Ports.gemini)", color: p.dim, mono: true)
+                }
+                if model.profiles.bb != nil {
+                    entry("Локальный BB", value: "127.0.0.1:\(Ports.bb)", color: p.dim, mono: true)
+                }
                 entry("PAC-сервер", value: route?.pacService == true ? "Отвечает" : "Не обнаружен", color: p.dim)
                 entry("Служба PAC", value: route?.pacAgent == true ? "Работает" : "Не обнаружен", color: p.dim)
                 entry("PAC для Wi-Fi", value: route?.wifiPAC == true ? "Настроен прокси" : "Не обнаружен", color: p.dim)
@@ -207,7 +266,7 @@ struct Dashboard: View {
             Button { model.reconnect() } label: {
                 Label(model.suspended ? "Включить прокси" : "Перезапуск", systemImage: model.suspended ? "power" : "bolt.horizontal")
             }
-            .disabled((model.profiles.active == nil && !model.suspended) || model.activity != nil || model.blocked)
+            .disabled((model.profiles.active == nil && model.profiles.gemini == nil && model.profiles.bb == nil && !model.suspended) || model.activity != nil || model.blocked)
             Spacer()
             Button(action: showSettings) { Label("Настройки", systemImage: "gearshape") }
         }.buttonStyle(ActionStyle())

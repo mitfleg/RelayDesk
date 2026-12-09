@@ -3,22 +3,23 @@ import XCTest
 @testable import RelayCore
 
 final class ProxyPowerTests: XCTestCase {
-    func testSuspendsAndRestoresClaudeAndGeminiTogether() throws {
+    func testSuspendsAndRestoresAllServiceTunnelsTogether() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let paths = Paths(home: directory)
         try Run.atomic(Data(), at: paths.plist(false))
         try Run.atomic(Data(), at: paths.geminiPlist)
+        try Run.atomic(Data(), at: paths.bbPlist)
         let driver = TestPowerDriver()
-        driver.loadedJobs = [Paths.tunnelLabel, Paths.geminiTunnelLabel]
-        let server = Profile(name: "Both", host: "203.0.113.1", username: "root", use: .both)
-        let profiles = Profiles(activeID: server.id, servers: [server], geminiID: server.id)
+        driver.loadedJobs = [Paths.tunnelLabel, Paths.geminiTunnelLabel, Paths.bbTunnelLabel]
+        let server = Profile(name: "All", host: "203.0.113.1", username: "root", services: Set(ProxyService.allCases))
+        let profiles = Profiles(activeID: server.id, servers: [server], geminiID: server.id, bbID: server.id)
         let power = ProxyPower(paths: paths, driver: driver)
         try power.suspend(profiles)
         XCTAssertTrue(driver.loadedJobs.isEmpty)
-        XCTAssertEqual(driver.disabledJobs, [Paths.tunnelLabel, Paths.geminiTunnelLabel])
+        XCTAssertEqual(driver.disabledJobs, [Paths.tunnelLabel, Paths.geminiTunnelLabel, Paths.bbTunnelLabel])
         try power.resume(profiles)
-        XCTAssertEqual(driver.loadedJobs, [Paths.tunnelLabel, Paths.geminiTunnelLabel])
+        XCTAssertEqual(driver.loadedJobs, [Paths.tunnelLabel, Paths.geminiTunnelLabel, Paths.bbTunnelLabel])
         XCTAssertTrue(driver.disabledJobs.isEmpty)
     }
 

@@ -24,6 +24,13 @@ struct Palette {
         case .checking, .idle, .paused: return quiet
         }
     }
+    func serviceTone(_ service: ProxyService) -> Color {
+        switch service {
+        case .claude: return dark ? Color(hex: 0xF0B27A) : Color(hex: 0xB45309)
+        case .antigravity: return blue
+        case .bb: return dark ? Color(hex: 0x6EE7B7) : Color(hex: 0x0F766E)
+        }
+    }
     static func menuColor(_ health: Health, appearance: NSAppearance?) -> NSColor {
         let dark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let p = Palette(dark ? .dark : .light)
@@ -122,6 +129,128 @@ struct ActionStyle: ButtonStyle {
                         in: RoundedRectangle(cornerRadius: 7))
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(highlighted ? p.blue.opacity(0.38) : p.line, lineWidth: 1) }
             .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+    }
+}
+
+struct CompactActionStyle: ButtonStyle {
+    var tint: Color?
+    @Environment(\.colorScheme) var scheme
+    @Environment(\.isEnabled) var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        let p = Palette(scheme)
+        let accent = tint ?? p.blue
+        configuration.label
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(tint != nil ? accent : p.ink)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(tint != nil ? accent.opacity(scheme == .dark ? 0.12 : 0.08) : p.well,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(tint != nil ? accent.opacity(0.32) : p.line, lineWidth: 1)
+            }
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+    }
+}
+
+extension ProxyService {
+    var symbol: String {
+        switch self {
+        case .claude: return "sparkles"
+        case .antigravity: return "paperplane.fill"
+        case .bb: return "terminal.fill"
+        }
+    }
+
+    var subtitle: String {
+        "Порт \(port)"
+    }
+}
+
+struct StatusDot: View {
+    let color: Color
+    var size: CGFloat = 7
+    var body: some View {
+        ZStack {
+            Circle().fill(color.opacity(0.22)).frame(width: size + 5, height: size + 5)
+            Circle().fill(color).frame(width: size, height: size)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct ServiceBadge: View {
+    let service: ProxyService
+    var active: Bool = true
+    var statusColor: Color?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let p = Palette(scheme)
+        let accent = active ? p.serviceTone(service) : p.quiet
+        HStack(spacing: 5) {
+            Image(systemName: service.symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(accent)
+            Text(service.title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(active ? p.ink : p.dim)
+            if let statusColor {
+                StatusDot(color: statusColor, size: 5.5)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(accent.opacity(active ? (scheme == .dark ? 0.16 : 0.11) : 0.06),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(accent.opacity(active ? 0.4 : 0.18), lineWidth: 1)
+        }
+    }
+}
+
+struct ServiceToggleCard: View {
+    let service: ProxyService
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let p = Palette(scheme)
+        let accent = p.serviceTone(service)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: service.symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(selected ? accent : p.quiet)
+                    Spacer(minLength: 4)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(selected ? accent : p.line)
+                }
+                Text(service.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                    .lineLimit(1)
+                Text(service.subtitle)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.dim)
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? accent.opacity(scheme == .dark ? 0.13 : 0.08) : p.panel,
+                        in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(selected ? accent.opacity(0.55) : p.line, lineWidth: selected ? 1.5 : 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(selected ? "Выбрано" : "Не выбрано")
     }
 }
 

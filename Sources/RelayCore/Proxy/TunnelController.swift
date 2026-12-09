@@ -55,6 +55,9 @@ struct SwitchJournal: Codable {
     var geminiChanged: Bool?
     var geminiWasLoaded: Bool?
     var oldGeminiPlist: Data?
+    var bbChanged: Bool?
+    var bbWasLoaded: Bool?
+    var oldBBPlist: Data?
 }
 
 public struct TunnelController: Sendable {
@@ -64,6 +67,7 @@ public struct TunnelController: Sendable {
     private let preflight: @Sendable (Profile) throws -> String
     private let confirm: @Sendable (Profile) throws -> Void
     private let confirmGemini: @Sendable (Profile) throws -> Void
+    private let confirmBB: @Sendable (Profile) throws -> Void
     public init(store: ProfileStore) {
         self.init(store: store, driver: Launchd(), preflight: {
                       let probe = try SSH(paths: store.paths).candidate($0)
@@ -71,37 +75,37 @@ public struct TunnelController: Sendable {
                       return ip
                   },
                   confirm: { p in
-                      var last: Probe?
-                      for _ in 0..<9 {
-                          let probe = Probe.measure(timeout: 4, expectedIP: p.egressIP); last = probe
-                          if (try? probe.require(p.egressIP)) != nil {
-                              let legacy = Launchd().running(Paths.legacyTunnelLabel)
-                              if legacy || Launchd().running(Paths.tunnelLabel) { return }
-                          }
-                          Thread.sleep(forTimeInterval: 0.6)
-                      }
-                      if let last { try last.require(p.egressIP) }
-                      throw RelayError("Служба SSH не удержала подключение на порту \(Ports.local).")
+                      try Self.confirmTunnel(p, port: Ports.local, labels: [Paths.legacyTunnelLabel, Paths.tunnelLabel],
+                                             failureMessage: "Служба SSH не удержала подключение на порту \(Ports.local).")
                   }, confirmGemini: { p in
-                      var last: Probe?
-                      for _ in 0..<9 {
-                          let probe = Probe.measure(port: Ports.gemini, timeout: 4, expectedIP: p.egressIP)
-                          last = probe
-                          if (try? probe.require(p.egressIP)) != nil,
-                             Launchd().running(Paths.geminiTunnelLabel) { return }
-                          Thread.sleep(forTimeInterval: 0.6)
-                      }
-                      if let last { try last.require(p.egressIP) }
-                      throw RelayError("Служба Gemini не удержала подключение на порту \(Ports.gemini).")
+                      try Self.confirmTunnel(p, port: Ports.gemini, labels: [Paths.geminiTunnelLabel],
+                                             failureMessage: "Служба Antigravity не удержала подключение на порту \(Ports.gemini).")
+                  }, confirmBB: { p in
+                      try Self.confirmTunnel(p, port: Ports.bb, labels: [Paths.bbTunnelLabel],
+                                             failureMessage: "Служба BB не удержала подключение на порту \(Ports.bb).")
                   })
     }
     init(store: ProfileStore, driver: any AgentDriver, localPort: Int = Ports.local,
          preflight: @escaping @Sendable (Profile) throws -> String,
          confirm: @escaping @Sendable (Profile) throws -> Void,
-         confirmGemini: (@Sendable (Profile) throws -> Void)? = nil) {
+         confirmGemini: (@Sendable (Profile) throws -> Void)? = nil,
+         confirmBB: (@Sendable (Profile) throws -> Void)? = nil) {
         self.store = store; self.driver = driver; self.preflight = preflight; self.confirm = confirm
         self.confirmGemini = confirmGemini ?? confirm
+        self.confirmBB = confirmBB ?? confirm
         self.localPort = localPort
+    }
+
+    private static func confirmTunnel(_ p: Profile, port: Int, labels: [String], failureMessage: String) throws {
+        var last: Probe?
+        for _ in 0..<9 {
+            let probe = Probe.measure(port: port, timeout: 4, expectedIP: p.egressIP)
+            last = probe
+            if (try? probe.require(p.egressIP)) != nil, labels.contains(where: { Launchd().running($0) }) { return }
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        if let last { try last.require(p.egressIP) }
+        throw RelayError(failureMessage)
     }
 
     public func recover() throws {
@@ -124,7 +128,8 @@ public struct TunnelController: Sendable {
         }
         let claudeChanged = Self.routeChanged(before.active, after.active)
         let geminiChanged = Self.routeChanged(before.gemini, after.gemini)
-        if !claudeChanged && !geminiChanged { try store.save(after); return }
+        let bbChanged = Self.routeChanged(before.bb, after.bb)
+        if !claudeChanged && !geminiChanged && !bbChanged { try store.save(after); return }
         let legacy = before.legacyTunnel == true
         let label = paths.label(legacy), file = paths.plist(legacy)
         let old = claudeChanged && FileManager.default.fileExists(atPath: file.path) ? try Data(contentsOf: file) : nil
@@ -132,6 +137,9 @@ public struct TunnelController: Sendable {
         let geminiLabel = Paths.geminiTunnelLabel, geminiFile = paths.geminiPlist
         let oldGemini = geminiChanged && FileManager.default.fileExists(atPath: geminiFile.path) ? try Data(contentsOf: geminiFile) : nil
         let geminiLoaded = geminiChanged && driver.loaded(geminiLabel)
+        let bbLabel = Paths.bbTunnelLabel, bbFile = paths.bbPlist
+        let oldBB = bbChanged && FileManager.default.fileExists(atPath: bbFile.path) ? try Data(contentsOf: bbFile) : nil
+        let bbLoaded = bbChanged && driver.loaded(bbLabel)
 
         var confirmed = after.active
         if claudeChanged, let candidate = after.active {
@@ -147,11 +155,20 @@ public struct TunnelController: Sendable {
                 throw RelayError("Порт \(Ports.gemini) занят другим процессом. Текущее подключение не изменено.")
             }
         }
+        var confirmedBB = after.bb
+        if bbChanged, let candidate = after.bb {
+            confirmedBB?.egressIP = try preflight(candidate)
+            if !bbLoaded && Run.call("/usr/bin/nc", ["-z", "-G", "1", "127.0.0.1", String(Ports.bb)], timeout: 2).ok {
+                throw RelayError("Порт \(Ports.bb) занят другим процессом. Текущее подключение не изменено.")
+            }
+        }
         let next = claudeChanged ? try after.active.map { try makePlist(for: $0, label: label, port: localPort) } : nil
         let nextGemini = geminiChanged ? try after.gemini.map { try makePlist(for: $0, label: geminiLabel, port: Ports.gemini) } : nil
+        let nextBB = bbChanged ? try after.bb.map { try makePlist(for: $0, label: bbLabel, port: Ports.bb) } : nil
         let j = SwitchJournal(before: before, after: after, legacy: legacy, wasLoaded: loaded, oldPlist: old,
                               claudeChanged: claudeChanged, geminiChanged: geminiChanged,
-                              geminiWasLoaded: geminiLoaded, oldGeminiPlist: oldGemini)
+                              geminiWasLoaded: geminiLoaded, oldGeminiPlist: oldGemini,
+                              bbChanged: bbChanged, bbWasLoaded: bbLoaded, oldBBPlist: oldBB)
         if let old { try Run.atomic(old, at: paths.previousTunnel) }
         try Run.atomic(JSONEncoder().encode(j), at: paths.journal)
         do {
@@ -175,6 +192,16 @@ public struct TunnelController: Sendable {
                     try FileManager.default.removeItem(at: geminiFile)
                 }
             }
+            if bbChanged {
+                try driver.stop(bbLabel)
+                if let nextBB, let profile = confirmedBB {
+                    try Run.atomic(nextBB, at: bbFile)
+                    try driver.boot(bbLabel, file: bbFile)
+                    try confirmBB(profile)
+                } else if oldBB != nil {
+                    try FileManager.default.removeItem(at: bbFile)
+                }
+            }
             try store.save(after)
         } catch {
             let fault = error.localizedDescription
@@ -194,8 +221,13 @@ public struct TunnelController: Sendable {
             }
             if let active = before.gemini, geminiLoaded, geminiChanged {
                 do { try confirmGemini(active) }
-                catch { throw RelayError("\(fault) Прежний Gemini-маршрут восстановлен, но его исходящий IP не проверен.") }
-                throw RelayError("\(fault) Прежний Gemini-маршрут восстановлен и проверен.")
+                catch { throw RelayError("\(fault) Прежний маршрут Antigravity восстановлен, но его исходящий IP не проверен.") }
+                throw RelayError("\(fault) Прежний маршрут Antigravity восстановлен и проверен.")
+            }
+            if let active = before.bb, bbLoaded, bbChanged {
+                do { try confirmBB(active) }
+                catch { throw RelayError("\(fault) Прежний маршрут BB восстановлен, но его исходящий IP не проверен.") }
+                throw RelayError("\(fault) Прежний маршрут BB восстановлен и проверен.")
             }
             throw RelayError(fault)
         }
@@ -220,19 +252,40 @@ public struct TunnelController: Sendable {
     }
 
     public func reconnectGemini(_ profiles: Profiles, verifyEgress: Bool = false) throws {
-        guard let active = profiles.gemini else { throw RelayError("Выберите VPS для Gemini.") }
+        guard let active = profiles.gemini else { throw RelayError("Выберите VPS для Antigravity.") }
         try recover()
         let file = store.paths.geminiPlist
         if !FileManager.default.fileExists(atPath: file.path) {
-            guard active.hostPin != nil else { throw RelayError("Для Gemini нужен настроенный SSH-профиль.") }
+            guard active.hostPin != nil else { throw RelayError("Для Antigravity нужен настроенный SSH-профиль.") }
             try Run.atomic(makePlist(for: active, label: Paths.geminiTunnelLabel, port: Ports.gemini), at: file)
         }
         try driver.restart(Paths.geminiTunnelLabel, file: file)
         if verifyEgress { try confirmGemini(active) }
     }
 
+    public func reconnectBB(_ profiles: Profiles, verifyEgress: Bool = false) throws {
+        guard let active = profiles.bb else { throw RelayError("Выберите VPS для BB.") }
+        try recover()
+        let file = store.paths.bbPlist
+        if !FileManager.default.fileExists(atPath: file.path) {
+            guard active.hostPin != nil else { throw RelayError("Для BB нужен настроенный SSH-профиль.") }
+            try Run.atomic(makePlist(for: active, label: Paths.bbTunnelLabel, port: Ports.bb), at: file)
+        }
+        try driver.restart(Paths.bbTunnelLabel, file: file)
+        if verifyEgress { try confirmBB(active) }
+    }
+
     private func rollback(_ j: SwitchJournal) throws {
         let paths = store.paths, file = paths.plist(j.legacy), label = paths.label(j.legacy)
+        if j.bbChanged == true {
+            try driver.stop(Paths.bbTunnelLabel)
+            if let original = j.oldBBPlist {
+                try Run.atomic(original, at: paths.bbPlist)
+                if j.bbWasLoaded == true { try driver.boot(Paths.bbTunnelLabel, file: paths.bbPlist) }
+            } else if FileManager.default.fileExists(atPath: paths.bbPlist.path) {
+                try FileManager.default.removeItem(at: paths.bbPlist)
+            }
+        }
         if j.geminiChanged == true {
             try driver.stop(Paths.geminiTunnelLabel)
             if let original = j.oldGeminiPlist {

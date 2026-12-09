@@ -13,6 +13,7 @@ struct SSH {
         var a = ["-T", "-p", String(profile.sshPort), "-l", profile.username,
                  "-o", "ConnectTimeout=6", "-o", "ConnectionAttempts=1",
                  "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2",
+                 "-o", "TCPKeepAlive=yes", "-o", "IPQoS=none",
                  "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
                  "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes"]
         if let blob = profile.hostPin {

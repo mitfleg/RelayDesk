@@ -369,7 +369,7 @@ struct Workspace: View {
                 BrandGlyph(size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("RelayDesk").font(.headline)
-                    Text("Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.16")")
+                    Text("Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.17")")
                         .foregroundStyle(p.dim)
                 }
             }.padding(.bottom, 4)

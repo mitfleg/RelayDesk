@@ -14,6 +14,7 @@ struct Launchd: PowerAgentDriver {
         return r.ok && r.output.contains("state = running")
     }
     func boot(_ label: String, file: URL) throws {
+        _ = Run.call("/bin/launchctl", ["enable", "\(domain)/\(label)"], timeout: 5)
         let r = Run.call("/bin/launchctl", ["bootstrap", domain, file.path], timeout: 8)
         guard r.ok else { throw RelayError("macOS не смогла загрузить службу SSH (launchctl: \(r.status)).") }
     }
@@ -242,7 +243,9 @@ public struct TunnelController: Sendable {
         let legacy = profiles.legacyTunnel == true
         let file = store.paths.plist(legacy)
         let label = store.paths.label(legacy)
-        if !FileManager.default.fileExists(atPath: file.path) {
+        if !legacy, active.hostPin != nil {
+            try Run.atomic(makePlist(for: active, label: label, port: localPort), at: file)
+        } else if !FileManager.default.fileExists(atPath: file.path) {
             // Never recreate an imported legacy plist from guesses.
             guard active.hostPin != nil else { throw RelayError("Импортированная служба SSH не найдена. Настройте этот профиль заново.") }
             try Run.atomic(makePlist(for: active, label: label, port: localPort), at: file)
@@ -255,9 +258,10 @@ public struct TunnelController: Sendable {
         guard let active = profiles.gemini else { throw RelayError("Выберите VPS для Antigravity.") }
         try recover()
         let file = store.paths.geminiPlist
-        if !FileManager.default.fileExists(atPath: file.path) {
-            guard active.hostPin != nil else { throw RelayError("Для Antigravity нужен настроенный SSH-профиль.") }
+        if active.hostPin != nil {
             try Run.atomic(makePlist(for: active, label: Paths.geminiTunnelLabel, port: Ports.gemini), at: file)
+        } else if !FileManager.default.fileExists(atPath: file.path) {
+            throw RelayError("Для Antigravity нужен настроенный SSH-профиль.")
         }
         try driver.restart(Paths.geminiTunnelLabel, file: file)
         if verifyEgress { try confirmGemini(active) }
@@ -267,9 +271,10 @@ public struct TunnelController: Sendable {
         guard let active = profiles.bb else { throw RelayError("Выберите VPS для BB.") }
         try recover()
         let file = store.paths.bbPlist
-        if !FileManager.default.fileExists(atPath: file.path) {
-            guard active.hostPin != nil else { throw RelayError("Для BB нужен настроенный SSH-профиль.") }
+        if active.hostPin != nil {
             try Run.atomic(makePlist(for: active, label: Paths.bbTunnelLabel, port: Ports.bb), at: file)
+        } else if !FileManager.default.fileExists(atPath: file.path) {
+            throw RelayError("Для BB нужен настроенный SSH-профиль.")
         }
         try driver.restart(Paths.bbTunnelLabel, file: file)
         if verifyEgress { try confirmBB(active) }
@@ -318,7 +323,7 @@ public struct TunnelController: Sendable {
         let arguments = try SSH(paths: store.paths).arguments(p, forward: port)
         let plist: [String: Any] = [
             "Label": label, "ProgramArguments": [SSH.executable] + arguments,
-            "RunAtLoad": true, "KeepAlive": true, "ThrottleInterval": 10,
+            "RunAtLoad": true, "KeepAlive": true, "ThrottleInterval": 3,
         ]
         return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     }

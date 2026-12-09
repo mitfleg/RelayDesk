@@ -271,10 +271,7 @@ final class Session: ObservableObject {
                 refresh()
                 return
             }
-            if snapshot?.health != result.health || snapshot?.probe.detail != result.probe.detail {
-                let hasIP = result.probe.ip != nil
-                RelayLog.lifecycle.notice("Proxy health=\(result.health.rawValue, privacy: .public) ssh=\(result.agentRunning) listener=\(result.listener) connect=\(result.probe.proxyResponded) ipReceived=\(hasIP) · \(result.probe.detail, privacy: .public)")
-            }
+            logTransition(label: "Claude", previous: snapshot, current: result)
             snapshot = result
             claudeGuard.update(with: result, profiles: db, collectedSince: probeStart, online: networkAvailable)
             statusChanged?()
@@ -285,6 +282,8 @@ final class Session: ObservableObject {
                 refresh()
                 return
             }
+            if let geminiResult { logTransition(label: "Antigravity", previous: geminiSnapshot, current: geminiResult) }
+            if let bbResult { logTransition(label: "BB", previous: bbSnapshot, current: bbResult) }
             geminiSnapshot = geminiResult
             bbSnapshot = bbResult
             statusChanged?()
@@ -293,6 +292,12 @@ final class Session: ObservableObject {
             if let geminiResult { checkGeminiRecovery(after: geminiResult) }
             if let bbResult { checkBBRecovery(after: bbResult) }
         }
+    }
+
+    private func logTransition(label: String, previous: Snapshot?, current: Snapshot) {
+        guard previous?.health != current.health || previous?.probe.detail != current.probe.detail else { return }
+        let hasIP = current.probe.ip != nil
+        RelayLog.lifecycle.notice("\(label, privacy: .public) health=\(current.health.rawValue, privacy: .public) ssh=\(current.agentRunning) listener=\(current.listener) connect=\(current.probe.proxyResponded) ipReceived=\(hasIP) · \(current.probe.detail, privacy: .public)")
     }
 
     private func scheduleMonitoring() {
@@ -427,19 +432,26 @@ final class Session: ObservableObject {
                                   networkAvailable: networkAvailable), let active = profiles.active(for: service) {
             let db = profiles, tunnel = self.tunnel, provisioner = self.provisioner
             perform("Восстанавливаем туннель \(service.title)") {
-                try await Task.detached(priority: .utility) {
-                    try provisioner.test(active).require(active.egressIP)
-                }.value
-                guard self.profiles == db, self.networkAvailable else { return }
-                try await Task.detached(priority: .utility) {
-                    if service == .antigravity {
-                        try tunnel.reconnectGemini(db, verifyEgress: true)
-                    } else {
-                        try tunnel.reconnectBB(db, verifyEgress: true)
-                    }
-                }.value
-                if service == .antigravity { self.geminiSnapshot = nil } else { self.bbSnapshot = nil }
-                self.detail = "Туннель \(service.title) восстановлен. Исходящий IP подтверждён."
+                RelayLog.lifecycle.notice("Automatic \(service.title, privacy: .public) tunnel recovery started")
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try provisioner.test(active).require(active.egressIP)
+                    }.value
+                    guard self.profiles == db, self.networkAvailable else { return }
+                    try await Task.detached(priority: .utility) {
+                        if service == .antigravity {
+                            try tunnel.reconnectGemini(db, verifyEgress: true)
+                        } else {
+                            try tunnel.reconnectBB(db, verifyEgress: true)
+                        }
+                    }.value
+                    if service == .antigravity { self.geminiSnapshot = nil } else { self.bbSnapshot = nil }
+                    self.detail = "Туннель \(service.title) восстановлен. Исходящий IP подтверждён."
+                    RelayLog.lifecycle.notice("Automatic \(service.title, privacy: .public) tunnel recovery verified the active egress")
+                } catch {
+                    RelayLog.lifecycle.error("Automatic \(service.title, privacy: .public) tunnel recovery failed")
+                    throw RelayError("Восстановление туннеля \(service.title): \(error.localizedDescription)")
+                }
             }
         }
     }
@@ -558,7 +570,7 @@ final class Session: ObservableObject {
     }
 
     func copyDiagnostics() -> Bool {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.16"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.17"
         let text = DiagnosticReport.text(version: version, health: overallHealth, profiles: profiles, snapshot: snapshot,
                                          geminiSnapshot: geminiSnapshot, bbSnapshot: bbSnapshot)
         NSPasteboard.general.clearContents()

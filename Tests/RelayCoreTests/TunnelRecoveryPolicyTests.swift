@@ -43,4 +43,22 @@ final class TunnelRecoveryPolicyTests: XCTestCase {
         XCTAssertFalse(recovery.shouldAttempt(for: active, after: stalledAfterConnect, at: 0, networkAvailable: true))
         XCTAssertTrue(recovery.shouldAttempt(for: active, after: stalledAfterConnect, at: 5, networkAvailable: true))
     }
+
+    func testStuckReconnectingTriggersRecoveryAfterThresholdAndThrottles() {
+        var recovery = TunnelRecoveryPolicy()
+        let stuck = Snapshot(agentRunning: true, listener: false, sshReachable: nil,
+                             probe: Probe(proxyResponded: false, ip: nil, milliseconds: nil),
+                             routes: Routes(), health: .reconnecting)
+        XCTAssertFalse(recovery.shouldAttempt(for: active, after: stuck, at: 100, networkAvailable: true))
+        XCTAssertFalse(recovery.shouldAttempt(for: active, after: stuck, at: 119, networkAvailable: true))
+        XCTAssertTrue(recovery.shouldAttempt(for: active, after: stuck, at: 120, networkAvailable: true))
+        XCTAssertFalse(recovery.shouldAttempt(for: active, after: stuck, at: 150, networkAvailable: true))
+        XCTAssertFalse(recovery.shouldAttempt(for: active, after: stuck, at: 175, networkAvailable: true))
+        XCTAssertTrue(recovery.shouldAttempt(for: active, after: stuck, at: 180, networkAvailable: true))
+
+        var unreachable = stuck
+        unreachable.sshReachable = false
+        XCTAssertFalse(recovery.shouldAttempt(for: active, after: unreachable, at: 300, networkAvailable: true))
+        XCTAssertFalse(recovery.shouldAttempt(for: active, after: unreachable, at: 350, networkAvailable: true))
+    }
 }

@@ -45,7 +45,7 @@ struct SetupView: View {
         .background(p.base).foregroundStyle(p.ink).tint(p.blue)
         .task { if model.editable { focus = .name } }
         .onChange(of: model.fieldErrors) { new in
-            let order: [Setup.Field] = [.name, .host, .port, .user, .password, .key, .sudo, .egress]
+            let order: [Setup.Field] = [.name, .host, .port, .user, .password, .key, .sudo, .egress, .countryCode, .timezone, .language, .posixLocale]
             if let first = order.first(where: { new[$0] != nil }) { focus = first }
         }
     }
@@ -122,6 +122,26 @@ struct SetupView: View {
                 }
             }
             field("Ожидаемый исходящий IP · необязательно", "Если не знаете, подтвердите IP после проверки", text: $model.egress, id: .egress)
+            Divider().padding(.vertical, 2)
+            HStack {
+                MicroLabel(title: "Регион и локаль сервера · необязательно")
+                Spacer()
+                if model.original != nil {
+                    Button("Определить с сервера") { model.detectLocaleFromServer() }
+                        .buttonStyle(CompactActionStyle())
+                        .disabled(model.waiting || model.session.activity != nil || model.session.demo)
+                }
+            }
+            HStack(alignment: .top, spacing: 12) {
+                field("Страна", "DE", text: $model.countryCode, id: .countryCode).frame(width: 90)
+                field("Часовой пояс (TZ)", "Europe/Berlin", text: $model.timezone, id: .timezone)
+            }
+            HStack(alignment: .top, spacing: 12) {
+                field("Язык (BCP-47)", "de-DE", text: $model.language, id: .language)
+                field("Локаль (POSIX)", "de_DE.UTF-8", text: $model.posixLocale, id: .posixLocale)
+            }
+            Text("Если оставить пустым, RelayDesk определит часовой пояс, язык и локаль по исходящему IP сервера.")
+                .font(.caption).foregroundStyle(p.dim)
         }.textFieldStyle(.roundedBorder)
     }
 

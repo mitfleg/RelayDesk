@@ -136,6 +136,28 @@ final class RelayCoreTests: XCTestCase {
         }
     }
 
+    func testTunnelStartupCanVerifyIPv4OnRetryWhenIpifyIsDown() throws {
+        let expected = "192.0.2.11"
+        let request: Probe.IPRequest = { port, timeout, url, trace in
+            XCTAssertEqual(port, 18890)
+            XCTAssertEqual(timeout, 3)
+            if url == "https://www.cloudflare.com/cdn-cgi/trace" {
+                return Probe.parse(.init(status: 0, output: "ip=192.0.2.11\nRD:200:200", timedOut: false),
+                                   millis: 50, trace: trace)
+            }
+            return Probe(proxyResponded: true, ip: nil, milliseconds: nil)
+        }
+        let first = Probe.measure(port: 18890, timeout: 3, expectedIP: expected, request: request)
+        XCTAssertThrowsError(try first.require(expected))
+        let retry = Probe.measure(port: 18890, timeout: 3, expectedIP: expected, attempt: 1, request: request)
+        try retry.require(expected)
+        XCTAssertThrowsError(try retry.require("192.0.2.13"))
+        for address in [nil, "2001:db8::1"] as [String?] {
+            let other = Probe.measure(port: 18890, timeout: 3, expectedIP: address, attempt: 1, request: request)
+            XCTAssertNil(other.ip)
+        }
+    }
+
     func testMonitoringPreservesEvidenceOfAnUnexpectedPrimaryIP() {
         let profiles = Profiles(activeID: designated.id, servers: [designated])
         let probe = Probe.monitor(expectedIP: designated.egressIP) { _, _, _, trace in
@@ -152,7 +174,7 @@ final class RelayCoreTests: XCTestCase {
                         millis: 3000, trace: trace)
         }
         XCTAssertTrue(probe.proxyResponded)
-        XCTAssertTrue(probe.failedIndependentChecks)
+        XCTAssertFalse(probe.transportFailed)
         XCTAssertNil(probe.ip)
     }
 
@@ -170,6 +192,40 @@ final class RelayCoreTests: XCTestCase {
             XCTAssertEqual(agent.events, [])
             XCTAssertEqual(try Data(contentsOf: paths.plist(true)), original)
             XCTAssertEqual(try store.load(), first)
+        }
+    }
+
+    func testRecoveryRechecksTheAffectedLivePortAfterVerifyingTheCandidate() throws {
+        try fixture { paths in
+            var server = designated
+            server.services = [.claude, .antigravity, .bb]
+            let db = Profiles(activeID: server.id, servers: [server], geminiID: server.id, bbID: server.id)
+            for (service, port) in [(ProxyService.claude, 18889), (.antigravity, 18890), (.bb, 18893)] {
+                for ip in [nil, "192.0.2.11", "192.0.2.13"] as [String?] {
+                    let tunnel = TunnelController(store: ProfileStore(paths), driver: FakeAgent(loaded: true),
+                        preflight: { _ in "192.0.2.11" }, confirm: { _ in XCTFail("No restart during preflight") },
+                        liveProbe: { actualPort, expected in
+                            XCTAssertEqual(actualPort, port)
+                            XCTAssertEqual(expected, "192.0.2.11")
+                            return Probe(proxyResponded: true, ip: ip, milliseconds: 30)
+                        })
+                    XCTAssertFalse(try tunnel.prepareRecovery(db, for: service))
+                }
+            }
+        }
+    }
+
+    func testOnlyVerifiedCandidateAndStillBrokenLivePortPermitRecovery() throws {
+        try fixture { paths in
+            let db = Profiles(activeID: designated.id, servers: [designated])
+            func candidate(_ ip: String) -> TunnelController {
+                TunnelController(store: ProfileStore(paths), driver: FakeAgent(loaded: true),
+                                 preflight: { _ in ip }, confirm: { _ in },
+                                 liveProbe: { _, _ in Probe(proxyResponded: false, ip: nil, milliseconds: nil) })
+            }
+            XCTAssertThrowsError(try candidate("192.0.2.13").prepareRecovery(db, for: .claude))
+            XCTAssertTrue(try candidate("192.0.2.11").prepareRecovery(db, for: .claude))
+            XCTAssertThrowsError(try candidate("192.0.2.11").prepareRecovery(db, for: .bb))
         }
     }
 

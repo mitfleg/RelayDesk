@@ -51,16 +51,17 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var identityFile: String?
     public var hostPin: String?
     public var services: Set<ProxyService>
+    public var locale: ServerLocale?
     public init(id: String = UUID().uuidString, name: String, host: String, username: String,
                 sshPort: Int = 22, egressIP: String? = nil, identityFile: String? = nil, hostPin: String? = nil,
-                services: Set<ProxyService> = [.claude]) {
+                services: Set<ProxyService> = [.claude], locale: ServerLocale? = nil) {
         self.id = id; self.name = name; self.host = host; self.username = username
         self.sshPort = sshPort; self.egressIP = egressIP; self.identityFile = identityFile; self.hostPin = hostPin
-        self.services = services
+        self.services = services; self.locale = locale
     }
     public func supports(_ service: ProxyService) -> Bool { services.contains(service) }
     private enum CodingKeys: String, CodingKey {
-        case id, name, host, username, sshPort, egressIP, identityFile, hostPin, services, use
+        case id, name, host, username, sshPort, egressIP, identityFile, hostPin, services, use, locale
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -72,6 +73,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         egressIP = try c.decodeIfPresent(String.self, forKey: .egressIP)
         identityFile = try c.decodeIfPresent(String.self, forKey: .identityFile)
         hostPin = try c.decodeIfPresent(String.self, forKey: .hostPin)
+        locale = try c.decodeIfPresent(ServerLocale.self, forKey: .locale)
         if let decodedServices = try c.decodeIfPresent(Set<ProxyService>.self, forKey: .services) {
             services = decodedServices
         } else if let legacyUse = try c.decodeIfPresent(LegacyServerUse.self, forKey: .use) {
@@ -90,6 +92,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(egressIP, forKey: .egressIP)
         try c.encodeIfPresent(identityFile, forKey: .identityFile)
         try c.encodeIfPresent(hostPin, forKey: .hostPin)
+        try c.encodeIfPresent(locale, forKey: .locale)
         let sorted = ProxyService.allCases.filter { services.contains($0) }
         try c.encode(sorted, forKey: .services)
     }
@@ -101,6 +104,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         && !services.isEmpty
         && (egressIP == nil || InputRules.ip(egressIP!)) && (hostPin == nil || HostKey.validBlob(hostPin!))
         && (identityFile == nil || (identityFile!.hasPrefix("/") && !identityFile!.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)))
+        && (locale?.valid ?? true)
     }
 }
 
@@ -113,6 +117,7 @@ public struct Profiles: Codable, Equatable, Sendable {
     public var geminiBackupID: String?
     public var bbID: String?
     public var bbBackupID: String?
+    public var privacy: PrivacySettings
     public var active: Profile? { servers.first { $0.id == activeID } }
     public var backup: Profile? { servers.first { $0.id == backupID } }
     public var gemini: Profile? { servers.first { $0.id == geminiID } }
@@ -180,13 +185,31 @@ public struct Profiles: Codable, Equatable, Sendable {
 
     public init(activeID: String? = nil, servers: [Profile] = [], legacyTunnel: Bool? = nil, backupID: String? = nil,
                 geminiID: String? = nil, geminiBackupID: String? = nil,
-                bbID: String? = nil, bbBackupID: String? = nil) {
+                bbID: String? = nil, bbBackupID: String? = nil,
+                privacy: PrivacySettings = PrivacySettings()) {
         self.activeID = activeID; self.servers = servers; self.legacyTunnel = legacyTunnel; self.backupID = backupID
         self.geminiID = geminiID; self.geminiBackupID = geminiBackupID
         self.bbID = bbID; self.bbBackupID = bbBackupID
+        self.privacy = privacy
+    }
+    private enum CodingKeys: String, CodingKey {
+        case activeID, servers, legacyTunnel, backupID, geminiID, geminiBackupID, bbID, bbBackupID, privacy
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activeID = try c.decodeIfPresent(String.self, forKey: .activeID)
+        servers = try c.decodeIfPresent([Profile].self, forKey: .servers) ?? []
+        legacyTunnel = try c.decodeIfPresent(Bool.self, forKey: .legacyTunnel)
+        backupID = try c.decodeIfPresent(String.self, forKey: .backupID)
+        geminiID = try c.decodeIfPresent(String.self, forKey: .geminiID)
+        geminiBackupID = try c.decodeIfPresent(String.self, forKey: .geminiBackupID)
+        bbID = try c.decodeIfPresent(String.self, forKey: .bbID)
+        bbBackupID = try c.decodeIfPresent(String.self, forKey: .bbBackupID)
+        privacy = try c.decodeIfPresent(PrivacySettings.self, forKey: .privacy) ?? PrivacySettings()
     }
     public var valid: Bool {
         servers.allSatisfy(\.valid) && Set(servers.map(\.id)).count == servers.count
+            && privacy.valid
             && ProxyService.allCases.allSatisfy { service in
                 (activeID(for: service) == nil || active(for: service)?.supports(service) == true)
                 && (backupID(for: service) == nil || backup(for: service)?.supports(service) == true)
@@ -227,6 +250,25 @@ public enum InputRules {
             s.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0) }
     }
     public static func secret(_ s: String) -> Bool { !s.isEmpty && s.utf8.count <= 4096 && !s.contains(where: { $0.isNewline || $0 == "\0" }) }
+    public static func countryCode(_ s: String) -> Bool {
+        s.utf8.count == 2 && s.utf8.allSatisfy { (65...90).contains($0) }
+    }
+    public static func timezone(_ s: String) -> Bool {
+        guard !s.isEmpty, s.utf8.count <= 128, !s.hasPrefix("/"), !s.hasSuffix("/"), !s.contains("..") else { return false }
+        return s.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [43, 45, 47, 95].contains($0) }
+    }
+    public static func languageTag(_ s: String) -> Bool {
+        guard !s.isEmpty, s.utf8.count <= 35 else { return false }
+        return s.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }
+    }
+    public static func posixLocale(_ s: String) -> Bool {
+        guard !s.isEmpty, s.utf8.count <= 64 else { return false }
+        return s.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0) }
+    }
+    public static func userAgent(_ s: String) -> Bool {
+        guard !s.isEmpty, s.utf8.count <= 512 else { return false }
+        return s.utf8.allSatisfy { (32...126).contains($0) }
+    }
 }
 
 public struct RelayError: LocalizedError, Sendable {

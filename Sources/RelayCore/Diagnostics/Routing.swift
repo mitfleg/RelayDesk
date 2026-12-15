@@ -58,6 +58,16 @@ public enum Routing {
             env[key] = Ports.proxy
             if env[key.lowercased()] != nil { env[key.lowercased()] = Ports.proxy }
         }
+        let profiles = (try? ProfileStore(paths).load()) ?? Profiles()
+        let desired = ClientLaunchConfig.environment(for: .claude, proxyURL: Ports.proxy,
+                                                     profiles: profiles, includeLocalhostBypass: false)
+        for key in ClientLaunchConfig.managedCodeEnvKeys {
+            if let value = desired[key] {
+                env[key] = value
+            } else {
+                env.removeValue(forKey: key)
+            }
+        }
         original["env"] = env
         let next = try JSONSerialization.data(withJSONObject: original, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         if diskFile {

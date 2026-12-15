@@ -1,51 +1,47 @@
 import Foundation
 
 public struct TunnelRecoveryPolicy {
-    private static let requiredFailures = 2
-    private static let stalledReconnectingSeconds: TimeInterval = 20
+    private static let stallSeconds: TimeInterval = 20
     private static let retrySeconds: TimeInterval = 60
 
     private var profile: Profile?
-    private var consecutiveFailures = 0
-    private var reconnectingSince: TimeInterval?
+    private var failure: (health: Health, since: TimeInterval)?
     private var lastAttempt: TimeInterval?
 
     public init() {}
 
+    public static func needsRecovery(_ snapshot: Snapshot) -> Bool {
+        guard snapshot.sshReachable != false, snapshot.probe.transportFailed else { return false }
+        switch snapshot.health {
+        case .reconnecting: return !snapshot.agentRunning || !snapshot.listener
+        case .degraded: return snapshot.agentRunning && snapshot.listener
+        default: return false
+        }
+    }
+
+    public mutating func clearFailure() {
+        failure = nil
+    }
+
     public mutating func shouldAttempt(for active: Profile?, after snapshot: Snapshot,
-                                       at uptime: TimeInterval, networkAvailable: Bool) -> Bool {
-        if active != profile {
+                                       at uptime: TimeInterval, networkAvailable: Bool, allowAttempt: Bool = true) -> Bool {
+        if TunnelController.routeChanged(profile, active) {
             self = Self()
             profile = active
         }
-        guard networkAvailable, active?.hostPin != nil, active?.identityFile != nil, active?.egressIP != nil else {
-            consecutiveFailures = 0
-            reconnectingSince = nil
+        guard networkAvailable, active?.hostPin != nil, active?.identityFile != nil, active?.egressIP != nil,
+              Self.needsRecovery(snapshot) else {
+            clearFailure()
             return false
         }
-        if snapshot.health == .reconnecting && snapshot.sshReachable != false {
-            consecutiveFailures = 0
-            guard let started = reconnectingSince else {
-                reconnectingSince = uptime
-                return false
-            }
-            guard uptime - started >= Self.stalledReconnectingSeconds,
-                  lastAttempt.map({ uptime - $0 >= Self.retrySeconds }) ?? true else { return false }
-            lastAttempt = uptime
-            reconnectingSince = nil
-            return true
-        }
-        reconnectingSince = nil
-        guard snapshot.health == .degraded, snapshot.agentRunning, snapshot.listener,
-              !snapshot.probe.proxyResponded || snapshot.probe.failedIndependentChecks else {
-            consecutiveFailures = 0
+        guard let failure, failure.health == snapshot.health else {
+            failure = (snapshot.health, uptime)
             return false
         }
-        consecutiveFailures = min(consecutiveFailures + 1, Self.requiredFailures)
-        guard consecutiveFailures == Self.requiredFailures,
+        guard allowAttempt, uptime - failure.since >= Self.stallSeconds,
               lastAttempt.map({ uptime - $0 >= Self.retrySeconds }) ?? true else { return false }
         lastAttempt = uptime
-        consecutiveFailures = 0
+        clearFailure()
         return true
     }
 }

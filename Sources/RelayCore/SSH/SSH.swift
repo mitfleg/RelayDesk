@@ -79,6 +79,14 @@ struct SSH {
         throw RelayError("\(activity): \(explanation)")
     }
     func candidate(_ profile: Profile) throws -> Probe {
+        try candidateSession(profile, detectLocale: false).probe
+    }
+
+    func candidateWithLocale(_ profile: Profile) throws -> (probe: Probe, locale: ServerLocale?) {
+        try candidateSession(profile, detectLocale: true)
+    }
+
+    private func candidateSession(_ profile: Profile, detectLocale: Bool) throws -> (probe: Probe, locale: ServerLocale?) {
         let port = try Self.temporaryPort()
         let args = try arguments(profile, forward: port)
         let child = Process(); child.executableURL = URL(fileURLWithPath: Self.executable); child.arguments = args
@@ -92,11 +100,14 @@ struct SSH {
         }
         // A refused local connection returns immediately while SSH is still authenticating.
         let deadline = ProcessInfo.processInfo.systemUptime + 15
+        var attempt = 0
         while child.isRunning {
-            let probe = Probe.measure(port: port, timeout: 3, expectedIP: profile.egressIP)
+            let probe = Probe.measure(port: port, timeout: 3, expectedIP: profile.egressIP, attempt: attempt)
+            attempt += 1
             if probe.ip != nil && child.isRunning {
                 try probe.require(profile.egressIP)
-                return probe
+                let locale = detectLocale ? ServerLocaleDetector.detect(port: port, timeout: 5) : nil
+                return (probe, locale)
             }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             if remaining <= 0 {

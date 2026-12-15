@@ -4,7 +4,7 @@ import Network
 
 @MainActor
 final class Setup: ObservableObject {
-    enum Field: Hashable { case name, host, port, user, services, password, key, sudo, egress }
+    enum Field: Hashable { case name, host, port, user, services, password, key, sudo, egress, countryCode, timezone, language, posixLocale }
     enum Method: String, CaseIterable, Identifiable {
         case password = "Пароль", key = "SSH-ключ"
         var id: Self { self }
@@ -14,6 +14,10 @@ final class Setup: ObservableObject {
     @Published var port: String
     @Published var user: String
     @Published var egress: String
+    @Published var countryCode: String
+    @Published var timezone: String
+    @Published var language: String
+    @Published var posixLocale: String
     @Published var services: Set<ProxyService>
     @Published var method: Method = .password
     @Published var password = ""
@@ -40,6 +44,10 @@ final class Setup: ObservableObject {
         self.session = session; original = profile
         name = profile?.name ?? ""; host = profile?.host ?? ""; port = profile.map { String($0.sshPort) } ?? "22"
         user = profile?.username ?? "root"; egress = profile?.egressIP ?? ""
+        countryCode = profile?.locale?.countryCode ?? ""
+        timezone = profile?.locale?.timezone ?? ""
+        language = profile?.locale?.language ?? ""
+        posixLocale = profile?.locale?.posixLocale ?? ""
         services = profile?.services ?? [.claude]
     }
 
@@ -57,11 +65,21 @@ final class Setup: ObservableObject {
         if !InputRules.username(user) { fieldErrors[.user] = "Введите имя пользователя SSH латиницей." }
         if services.isEmpty { fieldErrors[.services] = "Выберите хотя бы один сервис." }
         if !egress.isEmpty && !InputRules.ip(egress) { fieldErrors[.egress] = "Введите корректный IP или оставьте поле пустым." }
+        let cc = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let tz = timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        let posix = posixLocale.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cc.isEmpty && !InputRules.countryCode(cc) { fieldErrors[.countryCode] = "Введите код страны из 2 букв, например US или DE." }
+        if !tz.isEmpty && !InputRules.timezone(tz) { fieldErrors[.timezone] = "Введите часовой пояс IANA, например America/New_York." }
+        if !lang.isEmpty && !InputRules.languageTag(lang) { fieldErrors[.language] = "Введите код языка, например en-US." }
+        if !posix.isEmpty && !InputRules.posixLocale(posix) { fieldErrors[.posixLocale] = "Введите локаль POSIX, например en_US.UTF-8." }
+        let customLocale = ServerLocale.custom(countryCode: cc, timezone: tz, language: lang, posixLocale: posix)
         guard fieldErrors.isEmpty, let port else { return }
 
         if !reprovision, var original, original.host == host, original.sshPort == port, original.username == user {
             original.name = name
             original.services = services
+            original.locale = customLocale
             let expected = egress.isEmpty ? nil : egress
             if original.egressIP != expected {
                 original.egressIP = expected
@@ -88,7 +106,7 @@ final class Setup: ObservableObject {
         if !sudo.isEmpty && !InputRules.secret(sudo) { fieldErrors[.sudo] = "Введите пароль без переносов строк." }
         guard fieldErrors.isEmpty else { return }
         let p = Profile(id: original?.id ?? UUID().uuidString, name: name, host: host, username: user, sshPort: port,
-                        egressIP: egress.isEmpty ? nil : egress, services: services)
+                        egressIP: egress.isEmpty ? nil : egress, services: services, locale: customLocale)
         auth = method == .password ? .password(password) : .key(path)
         sudoPassword = p.username == "root" ? nil : (!sudo.isEmpty ? sudo : method == .password ? password : nil)
         candidate = p
@@ -142,6 +160,24 @@ final class Setup: ObservableObject {
             pendingEgress = result
         } else {
             try await save(result)
+        }
+    }
+
+    func detectLocaleFromServer() {
+        guard editable, session.activity == nil, let original else { return }
+        let provisioner = session.provisioner
+        run("Определяем регион сервера") {
+            let (_, detected) = try await Task.detached(priority: .utility) {
+                try provisioner.detectLocale(original)
+            }.value
+            guard let detected else {
+                self.failure = "Не удалось определить регион сервера по GeoIP."
+                return
+            }
+            self.countryCode = detected.countryCode ?? ""
+            self.timezone = detected.timezone ?? ""
+            self.language = detected.language ?? ""
+            self.posixLocale = detected.posixLocale ?? ""
         }
     }
 

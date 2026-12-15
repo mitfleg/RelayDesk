@@ -23,7 +23,8 @@ enum ProtectedClaude {
             throw RelayError("Claude Code заблокирован. RelayDesk не подтвердил разрешённый исходящий IP.")
         }
 
-        let variables = proxyVariables(endpoint)
+        let profiles = (try? ProfileStore().load()) ?? Profiles()
+        let variables = proxyVariables(endpoint, profiles: profiles)
         let data = try JSONSerialization.data(withJSONObject: ["env": variables], options: [.sortedKeys])
         let settings = String(decoding: data, as: UTF8.self)
         for (name, value) in variables { setenv(name, value, 1) }
@@ -35,14 +36,9 @@ enum ProtectedClaude {
         throw RelayError("macOS не запустила защищённый Claude Code (\(failed)).")
     }
 
-    static func proxyVariables(_ endpoint: GuardEndpoint) -> [String: String] {
-        var values: [String: String] = [:]
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
-            values[key] = endpoint.proxyURL
-        }
-        values["NO_PROXY"] = ""
-        values["no_proxy"] = ""
-        return values
+    static func proxyVariables(_ endpoint: GuardEndpoint, profiles: Profiles = Profiles()) -> [String: String] {
+        ClientLaunchConfig.environment(for: .claude, proxyURL: endpoint.proxyURL,
+                                       profiles: profiles, includeLocalhostBypass: false)
     }
 
     private static func findCLI() -> String? {

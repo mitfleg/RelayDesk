@@ -60,6 +60,16 @@ final class FailoverPolicyTests: XCTestCase {
         XCTAssertEqual(policy.candidate(in: enabled, after: failed, at: 370, networkAvailable: true), second)
     }
 
+    func testAnotherOperationDoesNotHideRecoveryOrConsumeTheFailoverAttempt() {
+        var policy = FailoverPolicy()
+        let failed = sample(.disconnected)
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 0, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: sample(.connected), at: 50, networkAvailable: true, allowAttempt: false))
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 75, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 140, networkAvailable: true, allowAttempt: false))
+        XCTAssertEqual(policy.candidate(in: enabled, after: failed, at: 141, networkAvailable: true), second)
+    }
+
     func testRecoveryOfflineAndFailedIPCheckDoNotTriggerFailover() {
         var policy = FailoverPolicy()
         let failed = sample(.disconnected)
@@ -72,6 +82,31 @@ final class FailoverPolicyTests: XCTestCase {
         XCTAssertNil(policy.candidate(in: enabled, after: couldNotMeasureIP, at: 500, networkAvailable: true))
         XCTAssertNil(policy.candidate(in: enabled, after: couldNotMeasureIP, at: 600, networkAvailable: true))
         XCTAssertNil(policy.candidate(in: enabled, after: sample(.paused), at: 601, networkAvailable: true))
+    }
+
+    func testProxyResponseFromEitherCheckPreventsAnUnnecessaryServerSwitch() {
+        for rejectedOnFallback in [true, false] {
+            var policy = FailoverPolicy()
+            var failed = sample(.degraded)
+            failed.probe = Probe.monitor(expectedIP: first.egressIP) { _, _, _, trace in
+                let result = trace == rejectedOnFallback ? "RD:502:000" : "RD:000:000"
+                return Probe.parse(.init(status: 56, output: result, timedOut: false), millis: 50, trace: trace)
+            }
+            XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 0, networkAvailable: true))
+            XCTAssertNil(policy.candidate(in: enabled, after: failed, at: 90, networkAvailable: true))
+        }
+    }
+
+    func testExistingForwardSurvivesFailedSSHPortCheckAndMissingIP() {
+        var policy = FailoverPolicy()
+        var responding = sample(.disconnected, proxyResponded: true)
+        responding.sshReachable = false
+        XCTAssertNil(policy.candidate(in: enabled, after: responding, at: 0, networkAvailable: true))
+        XCTAssertNil(policy.candidate(in: enabled, after: responding, at: 75, networkAvailable: true))
+        var mismatch = sample(.degraded, proxyResponded: true, ip: "192.0.2.77")
+        mismatch.sshReachable = true
+        XCTAssertNil(policy.candidate(in: enabled, after: mismatch, at: 85, networkAvailable: true))
+        XCTAssertEqual(policy.candidate(in: enabled, after: mismatch, at: 150, networkAvailable: true), second)
     }
 
     func testFallbackIsOptInAndDoesNotSwitchBackWhileBackupIsActive() throws {
@@ -97,6 +132,20 @@ final class FailoverPolicyTests: XCTestCase {
             XCTAssertNil(policy.candidate(in: profiles, after: sample(.reconnecting), at: 0, networkAvailable: true))
             XCTAssertNil(policy.candidate(in: profiles, after: sample(.reconnecting), at: 90, networkAvailable: true))
         }
+    }
+
+    func testSecondaryDiagnosticsShowTheirOwnConnectResultAndActiveReserve() {
+        var server = first
+        server.services = [.antigravity, .bb]
+        let db = Profiles(servers: [server], geminiID: server.id, geminiBackupID: server.id, bbID: server.id)
+        let report = DiagnosticReport.text(version: "test", health: .degraded, profiles: db, snapshot: sample(.idle),
+                                           geminiSnapshot: sample(.degraded, proxyResponded: true, detail: "private-error"),
+                                           bbSnapshot: sample(.degraded))
+        XCTAssertTrue(report.contains("Antigravity HTTPS CONNECT: прошёл"))
+        XCTAssertTrue(report.contains("Резерв Antigravity: сейчас активен"))
+        XCTAssertTrue(report.contains("BB HTTPS CONNECT: не прошёл"))
+        XCTAssertFalse(report.contains("private-error"))
+        XCTAssertFalse(report.contains("Служба SSH: работает"))
     }
 
     func testDiagnosticReportContainsUsefulResultsWithoutCopyingSensitiveFields() {

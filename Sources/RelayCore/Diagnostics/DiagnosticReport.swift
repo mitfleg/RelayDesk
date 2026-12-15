@@ -4,36 +4,35 @@ public enum DiagnosticReport {
     public static func text(version: String, health: Health, profiles: Profiles, snapshot: Snapshot?,
                             geminiSnapshot: Snapshot? = nil, bbSnapshot: Snapshot? = nil) -> String {
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        let poll = snapshot?.checkedAt.ISO8601Format() ?? "ещё не было"
+        let checks: [(ProxyService, Snapshot?)] = [(.claude, snapshot), (.antigravity, geminiSnapshot), (.bb, bbSnapshot)]
+        let latest = checks.compactMap { service, value in
+            profiles.active(for: service) == nil ? nil : value?.checkedAt
+        }.max()
+        let poll = latest?.ISO8601Format() ?? "ещё не было"
         var lines = [
             "Диагностика RelayDesk \(version)",
             "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
             "Состояние: \(healthText(health))",
             "Профилей: \(profiles.servers.count)",
-            "Резервный VPS: \(backupText(profiles))",
             "Последняя проверка: \(poll)",
         ]
-        if profiles.gemini != nil {
-            lines.append("Antigravity: \(healthText(geminiSnapshot?.health ?? .checking))")
-            lines.append("Резерв Antigravity: \(profiles.geminiBackupID == nil ? "выключен" : "настроен")")
-            if let geminiSnapshot {
-                lines.append("Antigravity SSH: \(geminiSnapshot.agentRunning ? "работает" : "не запущена")")
-                lines.append("Antigravity локальный порт: \(geminiSnapshot.listener ? "открыт" : "закрыт")")
-                lines.append("Antigravity исходящий IP: \(egressText(geminiSnapshot.probe, expected: profiles.gemini?.egressIP))")
-            }
-            lines.append("Antigravity: фактический запрос модели не проверялся")
+        if profiles.active != nil {
+            lines.append("Резервный VPS: \(backupText(profiles, for: .claude))")
         }
-        if profiles.bb != nil {
-            lines.append("BB: \(healthText(bbSnapshot?.health ?? .checking))")
-            lines.append("Резерв BB: \(profiles.bbBackupID == nil ? "выключен" : "настроен")")
-            if let bbSnapshot {
-                lines.append("BB SSH: \(bbSnapshot.agentRunning ? "работает" : "не запущена")")
-                lines.append("BB локальный порт: \(bbSnapshot.listener ? "открыт" : "закрыт")")
-                lines.append("BB исходящий IP: \(egressText(bbSnapshot.probe, expected: profiles.bb?.egressIP))")
+        for (service, result) in checks where service != .claude {
+            guard let active = profiles.active(for: service) else { continue }
+            let name = service.title
+            lines.append("\(name): \(healthText(health == .paused ? .paused : result?.health ?? .checking))")
+            lines.append("Резерв \(name): \(backupText(profiles, for: service))")
+            if let result, health != .paused {
+                lines.append("\(name) SSH: \(result.agentRunning ? "работает" : "не запущена")")
+                lines.append("\(name) локальный порт: \(result.listener ? "открыт" : "закрыт")")
+                lines.append("\(name) HTTPS CONNECT: \(result.probe.proxyResponded ? "прошёл" : "не прошёл")")
+                lines.append("\(name) исходящий IP: \(egressText(result.probe, expected: active.egressIP))")
             }
-            lines.append("BB: фактический запрос модели не проверялся")
+            lines.append("\(name): фактический запрос модели не проверялся")
         }
-        guard let snapshot, health != .paused else { return lines.joined(separator: "\n") }
+        guard let snapshot, profiles.active != nil, health != .paused else { return lines.joined(separator: "\n") }
         let routes = snapshot.routes
         lines += [
             "Служба SSH: \(snapshot.agentRunning ? "работает" : "не запущена")",
@@ -58,10 +57,10 @@ public enum DiagnosticReport {
         return InputRules.sameIP(ip, expected) ? "совпадает с ожидаемым" : "отличается от ожидаемого"
     }
 
-    private static func backupText(_ profiles: Profiles) -> String {
-        guard let backup = profiles.backup else { return "выключен" }
-        if backup.id == profiles.activeID { return "сейчас активен" }
-        return profiles.availableBackups.contains(where: { $0.id == backup.id }) ? "настроен" : "недоступен для выбора"
+    private static func backupText(_ profiles: Profiles, for service: ProxyService) -> String {
+        guard let backup = profiles.backup(for: service) else { return "выключен" }
+        if backup.id == profiles.activeID(for: service) { return "сейчас активен" }
+        return profiles.availableBackups(for: service).contains(where: { $0.id == backup.id }) ? "настроен" : "недоступен для выбора"
     }
 
     private static func healthText(_ health: Health) -> String {

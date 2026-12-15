@@ -32,6 +32,11 @@ enum RelayDesk {
                 try await ProtectedGemini.openBB()
             }
         }
+        if args.dropFirst().first == ProtectedGemini.claudeDesktopFlag {
+            launchDesktopWrapper(title: "Claude через RelayDesk") {
+                try await ProtectedGemini.openClaude()
+            }
+        }
         let app = NSApplication.shared
         if let i = args.firstIndex(of: "--render-previews"), args.indices.contains(i + 1) {
             do { try Previews.render(to: URL(fileURLWithPath: args[i + 1])); exit(0) }

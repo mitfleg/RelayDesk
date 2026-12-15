@@ -84,6 +84,8 @@ final class ProxyPowerTests: XCTestCase {
         let file = paths.plist(false)
         try Run.atomic(PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), at: file)
         try driver.boot(Paths.tunnelLabel, file: file)
+        XCTAssertFalse(driver.loaded(Paths.geminiTunnelLabel))
+        XCTAssertFalse(driver.loaded(Paths.bbTunnelLabel))
         let profile = Profile(name: "Test", host: "203.0.113.1", username: "root")
         let profiles = Profiles(activeID: profile.id, servers: [profile])
 
@@ -124,7 +126,7 @@ private struct ScopedPowerDriver: PowerAgentDriver {
         try driver.disabledLabels().contains(label) ? [Paths.tunnelLabel] : []
     }
     func setEnabled(_ enabled: Bool, label ignored: String) throws { try driver.setEnabled(enabled, label: label) }
-    func loaded(_ ignored: String) -> Bool { driver.loaded(label) }
+    func loaded(_ requested: String) -> Bool { requested == Paths.tunnelLabel && driver.loaded(label) }
     func boot(_ ignored: String, file: URL) throws { try driver.boot(label, file: file) }
     func stop(_ ignored: String) throws { try driver.stop(label) }
     func restart(_ ignored: String, file: URL) throws { try driver.restart(label, file: file) }

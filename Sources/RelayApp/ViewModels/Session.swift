@@ -83,8 +83,12 @@ final class Session: ObservableObject {
     private var started = false
     private var shuttingDown = false
     private var routeEpoch = 0
-    private var offlineSince: Date?
-    private var outageNotified = false
+    private struct Outage {
+        let serverID: String
+        let since: Date
+        var notified = false
+    }
+    private var outages: [ProxyService: Outage] = [:]
     private let network = NWPathMonitor()
     private var networkAvailable = false
     private var failover = FailoverPolicy()
@@ -95,6 +99,8 @@ final class Session: ObservableObject {
     private var bbRecovery = TunnelRecoveryPolicy()
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
+    private var localeDetectionsInFlight: Set<String> = []
+    private var localeDetectionAttempted: Set<String> = []
     var styleChanged: (() -> Void)?
     var statusChanged: (() -> Void)?
 
@@ -105,9 +111,11 @@ final class Session: ObservableObject {
         claudeGuard = ClaudeGuard(paths: paths, demo: demo)
         if demo {
             let a = Profile(id: "sample-a", name: "Франкфурт", host: "203.0.113.42", username: "admin",
-                            egressIP: "203.0.113.42", services: [.claude, .antigravity])
+                            egressIP: "203.0.113.42", services: [.claude, .antigravity],
+                            locale: ServerLocale.from(countryCode: "DE", timezone: "Europe/Berlin"))
             let b = Profile(id: "sample-b", name: "Хельсинки", host: "198.51.100.24", username: "relay",
-                            egressIP: "198.51.100.24", services: [.claude, .antigravity, .bb])
+                            egressIP: "198.51.100.24", services: [.claude, .antigravity, .bb],
+                            locale: ServerLocale.from(countryCode: "FI", timezone: "Europe/Helsinki"))
             profiles = Profiles(activeID: a.id, servers: [a, b], geminiID: a.id, bbID: b.id)
             snapshot = Snapshot(agentRunning: true, listener: true,
                 probe: Probe(proxyResponded: true, ip: a.egressIP, milliseconds: 126, detail: "HTTPS через локальный прокси"),
@@ -217,9 +225,9 @@ final class Session: ObservableObject {
                         Task { @MainActor in
                             guard let self else { return }
                             if self.networkAvailable != available {
-                                self.failover = FailoverPolicy()
-                                self.geminiFailover = FailoverPolicy()
-                                self.bbFailover = FailoverPolicy()
+                                self.resetNetworkChecks()
+                                // Discard any monitor result started while the network was offline.
+                                if available { self.routeEpoch += 1 }
                             }
                             self.networkAvailable = available
                             RelayLog.lifecycle.notice("Network path updated; online=\(available)")
@@ -233,6 +241,7 @@ final class Session: ObservableObject {
                     wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                         object: nil, queue: .main) { [weak self] _ in
                         Task { @MainActor in
+                            self?.resetNetworkChecks()
                             self?.invalidateGuardRoute()
                             self?.refresh()
                         }
@@ -248,6 +257,15 @@ final class Session: ObservableObject {
         }
     }
 
+    private func resetNetworkChecks() {
+        failover = FailoverPolicy()
+        geminiFailover = FailoverPolicy()
+        bbFailover = FailoverPolicy()
+        tunnelRecovery.clearFailure()
+        geminiRecovery.clearFailure()
+        bbRecovery.clearFailure()
+    }
+
     func refresh() {
         guard !demo, started, !refreshing, !reconnecting, !blocked, !suspended, !shuttingDown else { return }
         refreshing = true
@@ -255,7 +273,12 @@ final class Session: ObservableObject {
         let epoch = routeEpoch
         let probeStart = ContinuousClock.now
         Task {
-            defer { refreshing = false }
+            // Release the old poll before starting its replacement, including after wake.
+            var retry = false
+            defer {
+                refreshing = false
+                if retry { refresh() }
+            }
             async let claudeTask = Task.detached(priority: .utility) { Monitor.measure(db, paths) }.value
             async let geminiTask = Task.detached(priority: .utility) {
                 db.gemini == nil ? nil : Monitor.measureGemini(db)
@@ -267,8 +290,7 @@ final class Session: ObservableObject {
             let result = await claudeTask
             guard db == profiles, epoch == routeEpoch, !reconnecting, !suspended, !shuttingDown else {
                 _ = await (geminiTask, bbTask)
-                refreshing = false
-                refresh()
+                retry = true
                 return
             }
             logTransition(label: "Claude", previous: snapshot, current: result)
@@ -278,8 +300,7 @@ final class Session: ObservableObject {
 
             let (geminiResult, bbResult) = await (geminiTask, bbTask)
             guard db == profiles, epoch == routeEpoch, !reconnecting, !suspended, !shuttingDown else {
-                refreshing = false
-                refresh()
+                retry = true
                 return
             }
             if let geminiResult { logTransition(label: "Antigravity", previous: geminiSnapshot, current: geminiResult) }
@@ -287,15 +308,51 @@ final class Session: ObservableObject {
             geminiSnapshot = geminiResult
             bbSnapshot = bbResult
             statusChanged?()
-            evaluateNotification(result)
+            evaluateNotifications()
             checkRecovery(after: result)
             if let geminiResult { checkGeminiRecovery(after: geminiResult) }
             if let bbResult { checkBBRecovery(after: bbResult) }
+            ensureServerLocales([(.claude, result), (.antigravity, geminiResult), (.bb, bbResult)])
+        }
+    }
+
+    private func ensureServerLocales(_ measurements: [(ProxyService, Snapshot?)]) {
+        guard !demo, !suspended, activity == nil else { return }
+        for (service, snap) in measurements {
+            guard snap?.health == .connected,
+                  let active = profiles.active(for: service),
+                  active.locale == nil,
+                  !localeDetectionsInFlight.contains(active.id),
+                  !localeDetectionAttempted.contains(active.id) else { continue }
+            localeDetectionsInFlight.insert(active.id)
+            localeDetectionAttempted.insert(active.id)
+            let serverID = active.id
+            let port = service.port
+            Task {
+                let detected = await Task.detached(priority: .utility) {
+                    ServerLocaleDetector.detect(port: port, timeout: 6)
+                }.value
+                self.localeDetectionsInFlight.remove(serverID)
+                guard let detected, !self.demo, !self.shuttingDown, self.activity == nil,
+                      let idx = self.profiles.servers.firstIndex(where: { $0.id == serverID }),
+                      self.profiles.servers[idx].locale == nil else { return }
+                var updated = self.profiles
+                updated.servers[idx].locale = detected
+                guard updated.valid else { return }
+                let store = self.store
+                try? await Task.detached(priority: .utility) { try store.save(updated) }.value
+                if let currentIdx = self.profiles.servers.firstIndex(where: { $0.id == serverID }),
+                   self.profiles.servers[currentIdx].locale == nil {
+                    self.profiles.servers[currentIdx].locale = detected
+                }
+            }
         }
     }
 
     private func logTransition(label: String, previous: Snapshot?, current: Snapshot) {
-        guard previous?.health != current.health || previous?.probe.detail != current.probe.detail else { return }
+        guard previous?.health != current.health || previous?.probe.detail != current.probe.detail ||
+              previous?.probe.proxyResponded != current.probe.proxyResponded ||
+              previous?.agentRunning != current.agentRunning || previous?.listener != current.listener else { return }
         let hasIP = current.probe.ip != nil
         RelayLog.lifecycle.notice("\(label, privacy: .public) health=\(current.health.rawValue, privacy: .public) ssh=\(current.agentRunning) listener=\(current.listener) connect=\(current.probe.proxyResponded) ipReceived=\(hasIP) · \(current.probe.detail, privacy: .public)")
     }
@@ -347,7 +404,6 @@ final class Session: ObservableObject {
         defer { reconnecting = false; statusChanged?() }
         let destination = to
         try await Task.detached(priority: .utility) { try tunnel.change(from: from, to: destination) }.value
-        if from.activeID != to.activeID { offlineSince = nil; outageNotified = false }
         profiles = to
         detail = success
     }
@@ -386,9 +442,11 @@ final class Session: ObservableObject {
     func setBBBackup(_ id: String?) { setBackup(id, for: .bb) }
 
     private func checkRecovery(after result: Snapshot) {
-        guard activity == nil else { return }
+        // Keep observing all routes even while a different service is recovering.
+        let canStart = activity == nil
         let now = ProcessInfo.processInfo.systemUptime
-        if let backup = failover.candidate(in: profiles, after: result, at: now, networkAvailable: networkAvailable) {
+        if let backup = failover.candidate(in: profiles, after: result, at: now,
+                                           networkAvailable: networkAvailable, allowAttempt: canStart) {
             var next = profiles
             next.activeID = backup.id
             perform("Проверяем резервный VPS") {
@@ -399,10 +457,9 @@ final class Session: ObservableObject {
             }
             return
         }
-        let active = profiles.active
-        if tunnelRecovery.shouldAttempt(for: active, after: result, at: now, networkAvailable: networkAvailable),
-           let active {
-            recoverStalledTunnel(for: active)
+        if tunnelRecovery.shouldAttempt(for: profiles.active, after: result, at: now,
+                                        networkAvailable: networkAvailable, allowAttempt: canStart) {
+            recoverStalledTunnel(for: .claude)
         }
     }
 
@@ -417,10 +474,11 @@ final class Session: ObservableObject {
     private func checkSecondaryRecovery(service: ProxyService, after result: Snapshot,
                                         failover: inout FailoverPolicy,
                                         recovery: inout TunnelRecoveryPolicy) {
-        guard activity == nil, service != .claude else { return }
+        guard service != .claude else { return }
+        let canStart = activity == nil
         let now = ProcessInfo.processInfo.systemUptime
         if let backup = failover.candidate(in: profiles, after: result, at: now,
-                                           networkAvailable: networkAvailable, service: service) {
+                                           networkAvailable: networkAvailable, service: service, allowAttempt: canStart) {
             var next = profiles
             next.setActiveID(backup.id, for: service)
             perform("Проверяем резерв \(service.title)") {
@@ -429,53 +487,53 @@ final class Session: ObservableObject {
             return
         }
         if recovery.shouldAttempt(for: profiles.active(for: service), after: result, at: now,
-                                  networkAvailable: networkAvailable), let active = profiles.active(for: service) {
-            let db = profiles, tunnel = self.tunnel, provisioner = self.provisioner
-            perform("Восстанавливаем туннель \(service.title)") {
-                RelayLog.lifecycle.notice("Automatic \(service.title, privacy: .public) tunnel recovery started")
-                do {
-                    try await Task.detached(priority: .utility) {
-                        try provisioner.test(active).require(active.egressIP)
-                    }.value
-                    guard self.profiles == db, self.networkAvailable else { return }
-                    try await Task.detached(priority: .utility) {
-                        if service == .antigravity {
-                            try tunnel.reconnectGemini(db, verifyEgress: true)
-                        } else {
-                            try tunnel.reconnectBB(db, verifyEgress: true)
-                        }
-                    }.value
-                    if service == .antigravity { self.geminiSnapshot = nil } else { self.bbSnapshot = nil }
-                    self.detail = "Туннель \(service.title) восстановлен. Исходящий IP подтверждён."
-                    RelayLog.lifecycle.notice("Automatic \(service.title, privacy: .public) tunnel recovery verified the active egress")
-                } catch {
-                    RelayLog.lifecycle.error("Automatic \(service.title, privacy: .public) tunnel recovery failed")
-                    throw RelayError("Восстановление туннеля \(service.title): \(error.localizedDescription)")
-                }
-            }
+                                  networkAvailable: networkAvailable, allowAttempt: canStart) {
+            recoverStalledTunnel(for: service)
         }
     }
 
-    private func recoverStalledTunnel(for active: Profile) {
-        let db = profiles, epoch = routeEpoch, provisioner = self.provisioner, tunnel = self.tunnel
-        perform("Восстанавливаем SSH-туннель") {
-            RelayLog.lifecycle.notice("Automatic SSH tunnel recovery started")
+    private func recoverStalledTunnel(for service: ProxyService) {
+        let db = profiles, epoch = routeEpoch, tunnel = self.tunnel
+        perform("Восстанавливаем туннель \(service.title)") {
+            RelayLog.lifecycle.notice("Automatic \(service.title, privacy: .public) tunnel recovery started")
+            var stage = "preflight"
             do {
-                try await Task.detached(priority: .utility) {
-                    try provisioner.test(active).require(active.egressIP)
+                let stillStalled = try await Task.detached(priority: .utility) {
+                    try tunnel.prepareRecovery(db, for: service)
                 }.value
-                guard self.networkAvailable, self.routeEpoch == epoch, self.profiles == db,
-                      self.snapshot?.health != .connected else { return }
+                guard stillStalled, self.networkAvailable, self.routeEpoch == epoch, self.profiles == db,
+                      let latest = self.snapshot(for: service), TunnelRecoveryPolicy.needsRecovery(latest) else {
+                    RelayLog.lifecycle.notice("Automatic \(service.title, privacy: .public) tunnel recovery cancelled after recheck")
+                    return
+                }
 
-                self.invalidateGuardRoute()
-                self.reconnecting = true; self.statusChanged?()
-                defer { self.reconnecting = false; self.snapshot = nil; self.statusChanged?() }
-                try await Task.detached(priority: .utility) { try tunnel.reconnect(db, verifyEgress: true) }.value
-                self.detail = "SSH-туннель восстановлен. Исходящий IP подтверждён."
-                RelayLog.lifecycle.notice("Automatic SSH tunnel recovery verified the active egress")
+                stage = "restart"
+                if service == .claude {
+                    self.invalidateGuardRoute()
+                    self.reconnecting = true
+                    self.statusChanged?()
+                }
+                defer {
+                    // Ignore a sample started before the secondary port was replaced.
+                    switch service {
+                    case .claude: self.reconnecting = false; self.snapshot = nil
+                    case .antigravity: self.routeEpoch += 1; self.geminiSnapshot = nil
+                    case .bb: self.routeEpoch += 1; self.bbSnapshot = nil
+                    }
+                    self.statusChanged?()
+                }
+                try await Task.detached(priority: .utility) {
+                    switch service {
+                    case .claude: try tunnel.reconnect(db, verifyEgress: true)
+                    case .antigravity: try tunnel.reconnectGemini(db, verifyEgress: true)
+                    case .bb: try tunnel.reconnectBB(db, verifyEgress: true)
+                    }
+                }.value
+                self.detail = "Туннель \(service.title) восстановлен. Исходящий IP подтверждён."
+                RelayLog.lifecycle.notice("Automatic \(service.title, privacy: .public) tunnel recovery verified the active egress")
             } catch {
-                RelayLog.lifecycle.error("Automatic SSH tunnel recovery failed")
-                throw RelayError("Восстановление SSH-туннеля: \(error.localizedDescription)")
+                RelayLog.lifecycle.error("Automatic \(service.title, privacy: .public) tunnel recovery failed at \(stage, privacy: .public)")
+                throw RelayError("Восстановление туннеля \(service.title): \(error.localizedDescription)")
             }
         }
     }
@@ -501,8 +559,26 @@ final class Session: ObservableObject {
         perform("Проверяем «\(server.name)»") {
             do {
                 let check = self.provisioner
-                let r = try await Task.detached(priority: .utility) { try check.test(server) }.value
-                self.checks[server.id] = "Проверен · \(r.ip ?? "—") · \(r.milliseconds ?? 0) мс"
+                let (r, detectedLocale) = try await Task.detached(priority: .utility) {
+                    try check.detectLocale(server)
+                }.value
+                var suffix = ""
+                if let detectedLocale {
+                    if let idx = self.profiles.servers.firstIndex(where: { $0.id == server.id }),
+                       self.profiles.servers[idx].locale == nil {
+                        var updated = self.profiles
+                        updated.servers[idx].locale = detectedLocale
+                        if updated.valid {
+                            let store = self.store
+                            try? await Task.detached(priority: .utility) { try store.save(updated) }.value
+                            self.profiles = updated
+                        }
+                    }
+                    if let summary = detectedLocale.summary {
+                        suffix = " · \(summary)"
+                    }
+                }
+                self.checks[server.id] = "Проверен · \(r.ip ?? "—") · \(r.milliseconds ?? 0) мс\(suffix)"
             } catch {
                 self.checks[server.id] = error.localizedDescription
                 throw error
@@ -570,7 +646,7 @@ final class Session: ObservableObject {
     }
 
     func copyDiagnostics() -> Bool {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.17"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.18"
         let text = DiagnosticReport.text(version: version, health: overallHealth, profiles: profiles, snapshot: snapshot,
                                          geminiSnapshot: geminiSnapshot, bbSnapshot: bbSnapshot)
         NSPasteboard.general.clearContents()
@@ -618,8 +694,7 @@ final class Session: ObservableObject {
                 notificationAccess = await center.notificationSettings().authorizationStatus
             }
         } else {
-            offlineSince = nil
-            outageNotified = false
+            outages.removeAll()
         }
     }
 
@@ -651,12 +726,42 @@ final class Session: ObservableObject {
             let folder = protected ? "Protected Proxy Browser" : "Proxy Browser"
             let config = NSWorkspace.OpenConfiguration()
             config.createsNewApplicationInstance = true
-            var arguments = ["--user-data-dir=\(self.paths.root.appendingPathComponent(folder).path)",
-                             "--proxy-server=\(proxy)", "--no-first-run", "--no-default-browser-check"]
-            if protected { arguments.append("--disable-quic") }
-            arguments.append(protected ? "https://claude.ai/" : Ports.egressURL)
-            config.arguments = arguments
+            config.environment = ClientLaunchConfig.environment(for: .claude, proxyURL: proxy,
+                                                                profiles: self.profiles, includeLocalhostBypass: true)
+            let extra = ["--user-data-dir=\(self.paths.root.appendingPathComponent(folder).path)",
+                         "--no-first-run", "--no-default-browser-check",
+                         protected ? "https://claude.ai/" : Ports.egressURL]
+            config.arguments = ClientLaunchConfig.electronArguments(for: .claude, proxyURL: proxy,
+                                                                    profiles: self.profiles, extraArguments: extra)
             _ = try await NSWorkspace.shared.openApplication(at: chrome, configuration: config)
+        }
+    }
+
+    func openClaude() {
+        guard !demo, !suspended else { return }
+        perform("Открываем Claude через прокси") {
+            let proxy = self.claudeGuard.enabled ? try await self.claudeGuard.desktopProxy() : nil
+            try await ProtectedGemini.openClaude(proxyOverride: proxy)
+        }
+    }
+
+    func updatePrivacy(_ transform: @escaping (inout PrivacySettings) -> Void) {
+        var next = profiles
+        transform(&next.privacy)
+        guard next.valid else {
+            error = "Некорректное значение настроек окружения."
+            return
+        }
+        error = nil
+        profiles = next
+        guard !demo else { return }
+        let store = self.store
+        Task {
+            do {
+                try await Task.detached(priority: .utility) { try store.save(next) }.value
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -674,25 +779,50 @@ final class Session: ObservableObject {
         }
     }
 
-    private func evaluateNotification(_ result: Snapshot) {
+    private func evaluateNotifications() {
         guard notify, notificationAccess == .authorized || notificationAccess == .provisional else { return }
-        switch result.health {
-        case .connected:
-            if outageNotified { sendNotification("Прокси снова работает", "Исходящий IP активного VPS снова подтверждён.") }
-            offlineSince = nil; outageNotified = false
-        case .disconnected, .degraded, .reconnecting:
-            if offlineSince == nil { offlineSince = Date() }
-            if !outageNotified, let offlineSince, Date().timeIntervalSince(offlineSince) >= 60 {
-                outageNotified = true
-                sendNotification("Прокси недоступен", "Откройте RelayDesk, чтобы проверить активный VPS.")
+        for notice in outageNotices(at: Date()) {
+            switch notice {
+            case .unavailable(let service):
+                sendNotification("Сбой подключения \(service.title)", "Откройте RelayDesk, чтобы проверить активный VPS.", for: service)
+            case .recovered(let service):
+                sendNotification("Подключение \(service.title) восстановлено", "Исходящий IP активного VPS снова подтверждён.", for: service)
             }
-        default: offlineSince = nil; outageNotified = false
         }
     }
-    private func sendNotification(_ title: String, _ body: String) {
+
+    enum OutageNotice: Equatable {
+        case unavailable(ProxyService), recovered(ProxyService)
+    }
+
+    func outageNotices(at now: Date) -> [OutageNotice] {
+        var notices: [OutageNotice] = []
+        for service in ProxyService.allCases {
+            guard let id = profiles.activeID(for: service) else {
+                outages[service] = nil
+                continue
+            }
+            if outages[service]?.serverID != id { outages[service] = nil }
+            switch health(for: service) {
+            case .connected:
+                if outages[service]?.notified == true { notices.append(.recovered(service)) }
+                outages[service] = nil
+            case .disconnected, .degraded, .reconnecting:
+                var outage = outages[service] ?? Outage(serverID: id, since: now)
+                if !outage.notified, now.timeIntervalSince(outage.since) >= 60 {
+                    outage.notified = true
+                    notices.append(.unavailable(service))
+                }
+                outages[service] = outage
+            default: outages[service] = nil
+            }
+        }
+        return notices
+    }
+    private func sendNotification(_ title: String, _ body: String, for service: ProxyService = .claude) {
         let c = UNMutableNotificationContent()
         c.title = title; c.body = body
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "proxy-health", content: c, trigger: nil))
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "proxy-health-\(service.id)", content: c, trigger: nil))
     }
 }
 

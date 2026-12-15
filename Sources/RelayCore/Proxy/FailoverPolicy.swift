@@ -17,7 +17,7 @@ public struct FailoverPolicy {
 
     public mutating func candidate(in profiles: Profiles, after snapshot: Snapshot,
                                    at uptime: TimeInterval, networkAvailable: Bool,
-                                   service: ProxyService = .claude) -> Profile? {
+                                   service: ProxyService = .claude, allowAttempt: Bool = true) -> Profile? {
         let active = profiles.active(for: service)
         let backup = profiles.backup(for: service)
         let available = profiles.availableBackups(for: service)
@@ -42,7 +42,7 @@ public struct FailoverPolicy {
             self.firstFailure = uptime
             return nil
         }
-        guard uptime - firstFailure >= Self.outageSeconds else { return nil }
+        guard allowAttempt, uptime - firstFailure >= Self.outageSeconds else { return nil }
         if let lastAttempt, uptime - lastAttempt < Self.retrySeconds { return nil }
         lastAttempt = uptime
         return backup
@@ -50,8 +50,9 @@ public struct FailoverPolicy {
 
     private func canFailOver(after snapshot: Snapshot) -> Bool {
         switch snapshot.health {
-        case .reconnecting, .disconnected: return true
-        case .degraded: return !snapshot.probe.proxyResponded || snapshot.probe.ip != nil
+        case .reconnecting, .disconnected, .degraded:
+            // A new connection to the SSH port can fail while the existing forward still answers.
+            return snapshot.probe.transportFailed || snapshot.probe.ip != nil
         case .connected, .checking, .idle, .paused: return false
         }
     }

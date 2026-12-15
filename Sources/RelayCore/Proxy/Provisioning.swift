@@ -67,12 +67,16 @@ public struct Provisioner: Sendable {
         guard enrolled.output.split(whereSeparator: \.isNewline).contains("RD:KEY") else { throw RelayError("VPS не подтвердил добавление ключа туннеля.") }
         var completed = p; completed.identityFile = privateKey.path
         stage(.testing)
-        let probe = try ssh.candidate(completed)
+        let (probe, detectedLocale) = try ssh.candidateWithLocale(completed)
         completed.egressIP = probe.ip
+        if completed.locale == nil { completed.locale = detectedLocale }
         return (completed, probe)
     }
 
     public func test(_ profile: Profile) throws -> Probe { try ssh.candidate(profile) }
+    public func detectLocale(_ profile: Profile) throws -> (probe: Probe, locale: ServerLocale?) {
+        try ssh.candidateWithLocale(profile)
+    }
 
     private func forwardingKey(_ profile: Profile) throws -> URL {
         let folder = paths.keys

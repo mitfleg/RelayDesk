@@ -183,20 +183,24 @@ struct Dashboard: View {
                         .font(.system(size: 11, design: ip == nil ? .default : .monospaced))
                         .foregroundStyle(ip != nil ? p.green : p.dim)
                         .lineLimit(1)
+                    if let region = server?.locale?.summary {
+                        Text("· \(region)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(p.quiet)
+                            .lineLimit(1)
+                    }
                 }
             }
             Spacer(minLength: 4)
-            if service == .antigravity || service == .bb {
-                Button("Открыть") {
-                    if service == .antigravity { model.openAntigravity() } else { model.openBB() }
+            Button("Открыть") {
+                switch service {
+                case .claude: model.openClaude()
+                case .antigravity: model.openAntigravity()
+                case .bb: model.openBB()
                 }
-                .buttonStyle(CompactActionStyle(tint: accent))
-                .disabled(serviceHealth != .connected || model.suspended || model.activity != nil || model.blocked)
-            } else {
-                Text(service.subtitle)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(p.quiet)
             }
+            .buttonStyle(CompactActionStyle(tint: accent))
+            .disabled(serviceHealth != .connected || model.suspended || model.activity != nil || model.blocked)
         }.padding(.vertical, 2)
     }
 

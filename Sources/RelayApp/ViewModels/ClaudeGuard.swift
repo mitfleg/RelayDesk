@@ -141,6 +141,11 @@ final class ClaudeGuard: ObservableObject {
         return MihomoRouting.proxy
     }
 
+    func desktopProxy() async throws -> String {
+        _ = try await readyRouter()
+        return ClientRouting.desktopURL
+    }
+
     private func readyRouter() async throws -> MihomoProcess {
         guard enabled, let gatewayPort, let id = runID else {
             throw RelayError("Подождите запуска защищённого шлюза Claude.")

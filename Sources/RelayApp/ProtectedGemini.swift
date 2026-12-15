@@ -7,13 +7,14 @@ enum ProtectedGemini {
     static let acpFlag = "--protected-gemini-acp"
     static let desktopFlag = "--open-antigravity"
     static let bbDesktopFlag = "--open-bb"
+    static let claudeDesktopFlag = "--open-claude"
     private static let sandbox = "/usr/bin/sandbox-exec"
     private struct DesktopMarker: Codable {
         let pid: Int32
         let launchedAt: Date
     }
 
-    static func verifiedProxy(for service: ProxyService = .antigravity) throws -> String {
+    static func verifiedContext(for service: ProxyService = .antigravity) throws -> (proxy: String, profiles: Profiles) {
         let db = try ProfileStore().load()
         guard let active = db.active(for: service), let expected = active.egressIP, InputRules.ip(expected) else {
             throw RelayError("Для \(service.title) выберите VPS с подтверждённым исходящим IP.")
@@ -27,20 +28,26 @@ enum ProtectedGemini {
         guard snap.health == .connected, GuardVerdict.check(snap, expectedIP: expected) == .allowed else {
             throw RelayError("Маршрут \(service.title) не подтвердил IP выбранного VPS. Запуск остановлен.")
         }
-        return service.proxyURL
+        return (service.proxyURL, db)
+    }
+
+    static func verifiedProxy(for service: ProxyService = .antigravity) throws -> String {
+        try verifiedContext(for: service).proxy
     }
 
     static func runACP(_ arguments: [String]) throws -> Never {
         guard arguments.isEmpty || arguments.first == "acp" else {
             throw RelayError("Защищённый запуск предназначен для agy acp.")
         }
-        let proxy = try verifiedProxy(for: .antigravity)
+        let (proxy, profiles) = try verifiedContext(for: .antigravity)
         guard FileManager.default.isExecutableFile(atPath: sandbox), let agy = findCLI() else {
             throw RelayError("Не найден Antigravity CLI или sandbox-exec. Проверьте установку agy.")
         }
         let policy = "(version 1)(allow default)(deny network-outbound)" +
             "(allow network-outbound (remote tcp \"localhost:\(Ports.gemini)\"))"
-        for (key, value) in variables(proxy) { setenv(key, value, 1) }
+        let env = ClientLaunchConfig.environment(for: .antigravity, proxyURL: proxy,
+                                                 profiles: profiles, includeLocalhostBypass: true)
+        for (key, value) in env { setenv(key, value, 1) }
         let args = [sandbox, "-p", policy, agy] + (arguments.isEmpty ? ["acp"] : arguments)
         var pointers = args.map { strdup($0) }
         pointers.append(nil)
@@ -63,9 +70,26 @@ enum ProtectedGemini {
                                  markerFile: "bb-launch.pid")
     }
 
+    @MainActor static func openClaude(proxyOverride: String? = nil) async throws {
+        var resolvedOverride = proxyOverride
+        if resolvedOverride == nil,
+           ClientRouting.managed("egressProxyUrl", ClientRouting.desktop) as? String == ClientRouting.desktopURL,
+           let executable = Bundle.main.executablePath,
+           (try? GuardEndpoint.load(Paths(), executable: executable)) != nil {
+            resolvedOverride = ClientRouting.desktopURL
+        }
+        try await openDesktopApp(service: .claude,
+                                 bundleID: ClientRouting.desktop,
+                                 appName: "Claude",
+                                 markerFile: "claude-launch.pid",
+                                 proxyOverride: resolvedOverride)
+    }
+
     @MainActor private static func openDesktopApp(service: ProxyService, bundleID: String,
-                                                  appName: String, markerFile: String) async throws {
-        let proxy = try verifiedProxy(for: service)
+                                                  appName: String, markerFile: String,
+                                                  proxyOverride: String? = nil) async throws {
+        let (verifiedProxy, profiles) = try verifiedContext(for: service)
+        let proxy = proxyOverride ?? verifiedProxy
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             throw RelayError("\(appName) не установлен.")
         }
@@ -83,23 +107,14 @@ enum ProtectedGemini {
         }
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        config.environment = variables(proxy)
-        config.arguments = ["--proxy-server=\(proxy)", "--proxy-bypass-list=localhost;127.0.0.1;[::1]", "--disable-quic"]
+        config.environment = ClientLaunchConfig.environment(for: service, proxyURL: proxy,
+                                                            profiles: profiles, includeLocalhostBypass: true)
+        config.arguments = ClientLaunchConfig.electronArguments(for: service, proxyURL: proxy, profiles: profiles)
         let launched = try await NSWorkspace.shared.openApplication(at: appURL, configuration: config)
         if let launchedAt = launched.launchDate {
             try Run.atomic(JSONEncoder().encode(DesktopMarker(pid: launched.processIdentifier, launchedAt: launchedAt)),
                            at: marker)
         }
-    }
-
-    private static func variables(_ proxy: String) -> [String: String] {
-        var values: [String: String] = [:]
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
-            values[key] = proxy
-        }
-        values["NO_PROXY"] = "localhost,127.0.0.1,::1"
-        values["no_proxy"] = "localhost,127.0.0.1,::1"
-        return values
     }
 
     private static func findCLI() -> String? {

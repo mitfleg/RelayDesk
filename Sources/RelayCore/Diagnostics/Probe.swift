@@ -5,7 +5,9 @@ public struct Probe: Equatable, Sendable {
     public var ip: String?
     public var milliseconds: Int?
     public var detail: String
-    var failedIndependentChecks = false
+    // An HTTP refusal still proves the SSH forward reached the proxy.
+    private var connectRejected = false
+    var transportFailed: Bool { !proxyResponded && !connectRejected && ip == nil }
     public init(proxyResponded: Bool, ip: String?, milliseconds: Int?, detail: String = "") {
         self.proxyResponded = proxyResponded; self.ip = ip; self.milliseconds = milliseconds; self.detail = detail
     }
@@ -17,8 +19,13 @@ public struct Probe: Equatable, Sendable {
         }
     }
 
-    static func measure(port: Int = Ports.local, timeout: Int = 7, expectedIP: String? = nil) -> Probe {
-        requestIP(port, timeout, expectedIP?.contains(":") == true ? Ports.egress6URL : Ports.egressURL, false)
+    static func measure(port: Int = Ports.local, timeout: Int = 7, expectedIP: String? = nil,
+                        attempt: Int = 0, request: IPRequest = requestIP) -> Probe {
+        // Alternate within the existing SSH retry budget. Never use IPv4 trace for IPv6 or discovery.
+        if !attempt.isMultiple(of: 2), let expectedIP, InputRules.ip(expectedIP), !expectedIP.contains(":") {
+            return request(port, timeout, "https://www.cloudflare.com/cdn-cgi/trace", true)
+        }
+        return request(port, timeout, expectedIP?.contains(":") == true ? Ports.egress6URL : Ports.egressURL, false)
     }
 
     typealias IPRequest = (_ port: Int, _ timeout: Int, _ url: String, _ trace: Bool) -> Probe
@@ -30,13 +37,13 @@ public struct Probe: Equatable, Sendable {
         let primary = request(port, 5, Ports.egressURL, false)
         // A valid but unexpected IP is evidence of a route mismatch.
         guard primary.ip == nil else { return primary }
-        var alternate = request(port, 3, "https://www.cloudflare.com/cdn-cgi/trace", true)
+        var alternate = measure(port: port, timeout: 3, expectedIP: expectedIP, attempt: 1, request: request)
         if alternate.ip != nil {
             alternate.detail = "Исходящий IP проверен через Cloudflare."
             return alternate
         }
         var unverified = alternate.proxyResponded ? alternate : primary
-        unverified.failedIndependentChecks = true
+        unverified.connectRejected = !unverified.proxyResponded && (primary.connectRejected || alternate.connectRejected)
         unverified.detail = "Оба сервиса проверки не подтвердили исходящий IP."
         return unverified
     }
@@ -64,7 +71,11 @@ public struct Probe: Equatable, Sendable {
             if candidate.contains(":") { candidate = "" }
         }
         let good = accepted && r.ok && segments[2] == "200" && InputRules.ip(candidate)
-        return Probe(proxyResponded: accepted, ip: good ? candidate : nil, milliseconds: good ? millis : nil,
-                     detail: good ? "HTTPS через локальный прокси" : accepted ? "CONNECT прошёл, но исходящий IP проверить не удалось." : "Прокси не принял запрос HTTPS CONNECT.")
+        var probe = Probe(proxyResponded: accepted, ip: good ? candidate : nil, milliseconds: good ? millis : nil,
+                          detail: good ? "HTTPS через локальный прокси" : accepted ? "CONNECT прошёл, но исходящий IP проверить не удалось." : "Прокси не принял запрос HTTPS CONNECT.")
+        if !accepted, segments.count == 3, let status = Int(segments[1]), (100...599).contains(status) {
+            probe.connectRejected = true
+        }
+        return probe
     }
 }

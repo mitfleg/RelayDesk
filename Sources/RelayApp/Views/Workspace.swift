@@ -179,9 +179,13 @@ struct Workspace: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 2)
-                if service != .claude, active != nil {
+                if active != nil {
                     Button {
-                        if service == .antigravity { model.openAntigravity() } else { model.openBB() }
+                        switch service {
+                        case .claude: model.openClaude()
+                        case .antigravity: model.openAntigravity()
+                        case .bb: model.openBB()
+                        }
                     } label: {
                         Image(systemName: "arrow.up.forward.app")
                     }
@@ -250,6 +254,14 @@ struct Workspace: View {
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(p.well, in: RoundedRectangle(cornerRadius: 4))
                         }
+                        if let region = server.locale?.summary {
+                            Text(region)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(p.dim)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(p.well, in: RoundedRectangle(cornerRadius: 4))
+                                .lineLimit(1)
+                        }
                     }
                     Text(server.destination).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.dim)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
@@ -305,11 +317,13 @@ struct Workspace: View {
                         .font(.caption).foregroundStyle(p.dim)
                 }
             }
-            settingsGroup("Antigravity и BB") {
+            settingsGroup("Запуск приложений") {
+                serviceAppRow(for: .claude, action: model.openClaude)
+                Rectangle().fill(p.line).frame(height: 1)
                 serviceAppRow(for: .antigravity, action: model.openAntigravity)
                 Rectangle().fill(p.line).frame(height: 1)
                 serviceAppRow(for: .bb, action: model.openBB)
-                Text("RelayDesk проверяет исходящий IP выбранного VPS перед запуском и направляет весь трафик приложения через локальный прокси.")
+                Text("RelayDesk проверяет исходящий IP выбранного VPS перед запуском, направляет трафик через локальный прокси и подставляет окружение сервера.")
                     .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
                 DisclosureGroup("Провайдер agy acp для BB (CLI)") {
                     VStack(alignment: .leading, spacing: 6) {
@@ -322,6 +336,44 @@ struct Workspace: View {
                         }.buttonStyle(CompactActionStyle())
                     }.padding(.top, 6)
                 }.font(.caption).foregroundStyle(p.dim)
+            }
+            settingsGroup("Окружение и приватность") {
+                Toggle("Отдавать часовой пояс, язык и локаль сервера", isOn: Binding(
+                    get: { model.profiles.privacy.syncServerLocale },
+                    set: { value in model.updatePrivacy { $0.syncServerLocale = value } }
+                ))
+                Text("Передаёт TZ, LANG, LC_ALL, --lang, -AppleLanguages и -AppleLocale активного VPS в запускаемые приложения и CLI.")
+                    .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+                Toggle("Защита WebRTC от утечки локального IP", isOn: Binding(
+                    get: { model.profiles.privacy.protectWebRTC },
+                    set: { value in model.updatePrivacy { $0.protectWebRTC = value } }
+                ))
+                Toggle("Отключать телеметрию Claude Code", isOn: Binding(
+                    get: { model.profiles.privacy.disableClaudeTelemetry },
+                    set: { value in model.updatePrivacy { $0.disableClaudeTelemetry = value } }
+                ))
+                Toggle("Переопределять User-Agent в Electron и Chrome", isOn: Binding(
+                    get: { model.profiles.privacy.overrideUserAgent },
+                    set: { value in model.updatePrivacy { $0.overrideUserAgent = value } }
+                ))
+                if model.profiles.privacy.overrideUserAgent {
+                    HStack(spacing: 8) {
+                        TextField(PrivacySettings.defaultUserAgent, text: Binding(
+                            get: { model.profiles.privacy.customUserAgent ?? PrivacySettings.defaultUserAgent },
+                            set: { value in
+                                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                                model.updatePrivacy {
+                                    $0.customUserAgent = trimmed.isEmpty || trimmed == PrivacySettings.defaultUserAgent ? nil : trimmed
+                                }
+                            }
+                        )).textFieldStyle(.roundedBorder).font(.system(size: 11, design: .monospaced))
+                        if model.profiles.privacy.customUserAgent != nil {
+                            Button("Сбросить") {
+                                model.updatePrivacy { $0.customUserAgent = nil }
+                            }.buttonStyle(CompactActionStyle())
+                        }
+                    }
+                }
             }
             settingsGroup("Приложение") {
                 HStack(spacing: 12) {
@@ -369,7 +421,7 @@ struct Workspace: View {
                 BrandGlyph(size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("RelayDesk").font(.headline)
-                    Text("Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.17")")
+                    Text("Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.18")")
                         .foregroundStyle(p.dim)
                 }
             }.padding(.bottom, 4)
@@ -396,7 +448,15 @@ struct Workspace: View {
                     Text(active?.name ?? "Сервер не выбран")
                         .font(.system(size: 11)).foregroundStyle(p.dim)
                 }
-                Text(service.proxyURL).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.dim).textSelection(.enabled)
+                HStack(spacing: 6) {
+                    Text(service.proxyURL).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.dim).textSelection(.enabled)
+                    if let region = active?.locale?.summary {
+                        Text("· \(region)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(p.quiet)
+                            .lineLimit(1)
+                    }
+                }
             }
             Spacer(minLength: 4)
             Button {

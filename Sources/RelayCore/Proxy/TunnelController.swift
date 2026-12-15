@@ -66,6 +66,7 @@ public struct TunnelController: Sendable {
     private let driver: any AgentDriver
     private let localPort: Int
     private let preflight: @Sendable (Profile) throws -> String
+    private let liveProbe: @Sendable (Int, String) -> Probe
     private let confirm: @Sendable (Profile) throws -> Void
     private let confirmGemini: @Sendable (Profile) throws -> Void
     private let confirmBB: @Sendable (Profile) throws -> Void
@@ -90,8 +91,10 @@ public struct TunnelController: Sendable {
          preflight: @escaping @Sendable (Profile) throws -> String,
          confirm: @escaping @Sendable (Profile) throws -> Void,
          confirmGemini: (@Sendable (Profile) throws -> Void)? = nil,
-         confirmBB: (@Sendable (Profile) throws -> Void)? = nil) {
+         confirmBB: (@Sendable (Profile) throws -> Void)? = nil,
+         liveProbe: @escaping @Sendable (Int, String) -> Probe = { Probe.monitor(port: $0, expectedIP: $1) }) {
         self.store = store; self.driver = driver; self.preflight = preflight; self.confirm = confirm
+        self.liveProbe = liveProbe
         self.confirmGemini = confirmGemini ?? confirm
         self.confirmBB = confirmBB ?? confirm
         self.localPort = localPort
@@ -99,10 +102,13 @@ public struct TunnelController: Sendable {
 
     private static func confirmTunnel(_ p: Profile, port: Int, labels: [String], failureMessage: String) throws {
         var last: Probe?
-        for _ in 0..<9 {
-            let probe = Probe.measure(port: port, timeout: 4, expectedIP: p.egressIP)
+        for attempt in 0..<9 {
+            let probe = Probe.measure(port: port, timeout: 4, expectedIP: p.egressIP, attempt: attempt)
             last = probe
-            if (try? probe.require(p.egressIP)) != nil, labels.contains(where: { Launchd().running($0) }) { return }
+            if probe.ip != nil {
+                try probe.require(p.egressIP)
+                if labels.contains(where: { Launchd().running($0) }) { return }
+            }
             Thread.sleep(forTimeInterval: 0.6)
         }
         if let last { try last.require(p.egressIP) }
@@ -236,6 +242,17 @@ public struct TunnelController: Sendable {
         catch { RelayLog.lifecycle.error("Completed switch journal could not be removed; it will be reconciled at launch") }
     }
 
+    public func prepareRecovery(_ profiles: Profiles, for service: ProxyService) throws -> Bool {
+        guard let active = profiles.active(for: service), let expected = active.egressIP else {
+            throw RelayError("Для восстановления нужен VPS с подтверждённым исходящим IP.")
+        }
+        guard InputRules.sameIP(try preflight(active), expected) else {
+            throw RelayError("Тестовый туннель вернул неожиданный исходящий IP.")
+        }
+        // The live forward may have recovered while the temporary SSH session was starting.
+        return liveProbe(service.port, expected).transportFailed
+    }
+
     public func reconnect(_ profiles: Profiles, verifyEgress: Bool = false) throws {
         guard let active = profiles.active else { throw RelayError("Выберите VPS перед переподключением.") }
         if verifyEgress && active.egressIP == nil { throw RelayError("Для активного VPS не задан исходящий IP.") }
@@ -312,7 +329,7 @@ public struct TunnelController: Sendable {
         try store.save(j.before)
     }
 
-    private static func routeChanged(_ old: Profile?, _ new: Profile?) -> Bool {
+    static func routeChanged(_ old: Profile?, _ new: Profile?) -> Bool {
         guard let old, let new else { return old != nil || new != nil }
         return old.id != new.id || old.host != new.host || old.username != new.username ||
             old.sshPort != new.sshPort || old.identityFile != new.identityFile || old.hostPin != new.hostPin ||

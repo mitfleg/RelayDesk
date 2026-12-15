@@ -205,7 +205,7 @@ final class Setup: ObservableObject {
                 updated.setActiveID(profile.id, for: service)
             }
         }
-        try await session.change(updated, success: "Saved \(profile.name).")
+        try await session.change(updated, success: "Профиль «\(profile.name)» сохранён.")
         clearCredentials()
         stage = .ready; complete = true
     }

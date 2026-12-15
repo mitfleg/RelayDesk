@@ -2,53 +2,84 @@ import SwiftUI
 import UserNotifications
 import RelayCore
 
-enum Page: String, CaseIterable, Identifiable {
-    case servers = "Серверы", settings = "Настройки", about = "О приложении"
-    var id: Self { self }
+enum Page: Hashable {
+    case overview, servers, protection, journal(ProxyService?), route(ProxyService), settings, about
+
+    var title: String {
+        switch self {
+        case .overview: return "Обзор"
+        case .servers: return "Серверы"
+        case .protection: return "Защита"
+        case .journal: return "Журнал"
+        case .route: return "Маршрут"
+        case .settings: return "Настройки"
+        case .about: return "О приложении"
+        }
+    }
+
     var symbol: String {
-        switch self { case .servers: return "server.rack"; case .settings: return "slider.horizontal.3"; case .about: return "info.circle" }
+        switch self {
+        case .overview: return "square.grid.2x2"
+        case .servers: return "server.rack"
+        case .protection: return "checkmark.shield"
+        case .journal: return "clock.arrow.circlepath"
+        case .route: return "point.3.connected.trianglepath.dotted"
+        case .settings: return "slider.horizontal.3"
+        case .about: return "info.circle"
+        }
     }
 }
 
 @MainActor
 struct Workspace: View {
     @ObservedObject var model: Session
-    @Binding var page: Page
+    @State var page: Page
     var setup: (Profile?) -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var removing: Profile?
     @State private var deleteDialog = false
     @State private var configureDialog = false
     private var p: Palette { Palette(scheme) }
+    @State private var prompt: RelayPrompt?
+    @State private var preferences = Preferences.main
+    private enum Preferences: String, CaseIterable {
+        case main = "Основные", privacy = "Приватность", launch = "Приложения", about = "О приложении"
+    }
+    private var actions: RouteActions {
+        RouteActions(navigate: { page = $0 }, addServer: { setup(nil) }, confirm: { prompt = $0 })
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            side.frame(width: 165)
+            side.frame(width: 202).background(p.base)
             Rectangle().fill(p.line).frame(width: 1)
             VStack(spacing: 0) {
-                header
-                Rectangle().fill(p.line).frame(height: 1)
-                if let notice = model.protectionNotice {
-                    ProtectionBanner(notice: notice, showSettings: page == .settings ? nil : { page = .settings })
-                }
+                header.padding(.horizontal, 27).frame(height: 68)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        if let error = model.error {
-                            Label(error, systemImage: "exclamationmark.circle.fill").foregroundStyle(p.red).font(.callout)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(12).surface(p)
-                        } else if let detail = model.detail {
-                            Label(detail, systemImage: "info.circle").foregroundStyle(p.dim).font(.callout)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(12).surface(p)
+                        OperationNotice(model: model)
+                        if let notice = model.protectionNotice, page != .overview,
+                           page == .protection || page == .route(.claude) {
+                            ProtectionBanner(notice: notice, showSettings: page == .protection ? nil : { page = .protection })
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                         switch page {
+                        case .overview: Overview(model: model, actions: actions)
                         case .servers: servers
+                        case .protection: protection
+                        case .journal(let service): journal(service)
+                        case .route(let service): RouteDetail(model: model, service: service, actions: actions)
                         case .settings: settings
                         case .about: about
                         }
-                    }.frame(maxWidth: .infinity, alignment: .topLeading).padding(20)
-                }
+                    }.frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 27).padding(.bottom, 22)
+                }.id(page)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.frame(minWidth: 780, minHeight: 540)
-            .background(p.base).tint(p.blue).foregroundStyle(p.ink)
+        }.frame(minWidth: 850, minHeight: 540)
+            .background(p.panel).tint(p.blue).foregroundStyle(p.ink)
+            .ignoresSafeArea(.container, edges: .top)
+            .modifier(ConfirmAction(model: model, prompt: $prompt, actions: actions))
             .confirmationDialog("Удалить «\(removing?.name ?? "этот сервер")»?", isPresented: $deleteDialog, titleVisibility: .visible) {
                 if let removing {
                     let activeServices = ProxyService.allCases.filter { model.profiles.activeID(for: $0) == removing.id }
@@ -76,342 +107,318 @@ struct Workspace: View {
     }
 
     private var side: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                BrandGlyph(size: 27)
-                Text("RelayDesk").font(.system(size: 15, weight: .semibold))
-            }.padding(.bottom, 17).padding(.horizontal, 6)
-            ForEach(Page.allCases) { item in
-                Button { page = item } label: {
-                    Label(item.rawValue, systemImage: item.symbol).font(.system(size: 13, weight: page == item ? .semibold : .regular))
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 8)
-                        .background(page == item ? p.blue.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                        .foregroundStyle(page == item ? p.blue : p.dim)
-                }.buttonStyle(.plain)
-                    .accessibilityAddTraits(page == item ? .isSelected : [])
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                BrandGlyph(size: 35)
+                Text("RelayDesk").font(.system(size: 21, weight: .bold)).tracking(-0.65)
+            }.padding(.leading, 7).padding(.top, 56).padding(.bottom, 27)
+            sidebarItem(.overview)
+            sidebarItem(.servers)
+            sidebarItem(.protection)
+            sidebarItem(.journal(nil))
+            Text("Маршруты").font(.system(size: 12, weight: .medium)).foregroundStyle(p.quiet)
+                .padding(.leading, 11).padding(.top, 21).padding(.bottom, 5)
+            ForEach(ProxyService.displayOrder) { sidebarItem(.route($0)) }
+            Spacer(minLength: 12)
+            Divider().padding(.bottom, 8)
+            sidebarItem(.settings)
+        }.padding(.horizontal, 13).padding(.bottom, 15)
+    }
+
+    private func sidebarItem(_ item: Page) -> some View {
+        let selected = item == page || (item == .journal(nil) && item.title == page.title) ||
+            (item == .settings && page == .about)
+        return Button {
+            if item == .settings { preferences = .main }
+            page = item
+        } label: {
+            HStack(spacing: 11) {
+                if case .route(let service) = item {
+                    ServiceIcon(service: service, size: 20)
+                    Text(service.title)
+                    Spacer()
+                    let state = model.profiles.active(for: service) == nil ? Health.idle : model.health(for: service)
+                    Circle().fill(state == .connected ? Color(hex: 0x12AC79) : p.tone(state))
+                        .frame(width: 7, height: 7).accessibilityLabel(state.title)
+                } else {
+                    Image(systemName: item.symbol).font(.system(size: 16)).frame(width: 20)
+                    Text(item.title)
+                    Spacer()
+                    if item == .servers { Text("\(model.profiles.servers.count)").font(.caption) }
+                    if item == .protection && model.protectionNotice != nil {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(p.amber)
+                    }
+                }
             }
-            Spacer()
-            Label(model.overallHealth.title, systemImage: model.overallHealth.icon)
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(p.tone(model.overallHealth))
-                .padding(.horizontal, 6)
-        }.padding(14).background(p.well)
+            .font(.system(size: 14, weight: selected ? .semibold : .medium))
+            .padding(.horizontal, 11).frame(height: 39)
+            .foregroundStyle(selected ? p.blue : p.dim)
+            .background(selected ? p.blue.opacity(p.dark ? 0.18 : 0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(page.rawValue).font(.system(size: 25, weight: .semibold)).tracking(-0.6).accessibilityAddTraits(.isHeader)
-                Text(page == .servers ? "Выберите сервер для подключения." :
-                        page == .settings ? "Настройте RelayDesk и приложения, которые используют прокси." : "Менеджер прокси для macOS")
-                    .font(.system(size: 12)).foregroundStyle(p.dim)
+        HStack(spacing: 11) {
+            if case .route = page {
+                Button { page = .overview } label: { Image(systemName: "chevron.left") }
+                    .buttonStyle(.plain).help("Вернуться к обзору")
             }
+            Text(page.title).font(.system(size: 20, weight: .semibold)).tracking(-0.4)
             Spacer()
-            if page == .servers {
+            switch page {
+            case .overview:
+                if !model.suspended && !model.assigned.isEmpty {
+                    LastCheck(model: model).font(.system(size: 12))
+                    Button(action: model.refresh) {
+                        Image(systemName: "arrow.clockwise").frame(width: 22, height: 26).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Проверить все подключения").disabled(!model.available || model.refreshing)
+                    Divider().frame(height: 18)
+                }
+                ProxySwitch(model: model, actions: actions)
+            case .servers:
                 Button { setup(nil) } label: { Label("Добавить сервер", systemImage: "plus") }
-                    .buttonStyle(ActionStyle(highlighted: true)).keyboardShortcut("n", modifiers: .command)
-                    .disabled(model.activity != nil || model.blocked || model.suspended)
+                    .buttonStyle(.borderedProminent).disabled(!model.available)
+            case .journal(let service):
+                Button {
+                    let lines = model.history.filtered(service).map {
+                        $0.date.formatted(date: .numeric, time: .standard) + "  " + $0.title
+                    }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                    model.detail = "Журнал скопирован."
+                } label: { Label("Скопировать", systemImage: "doc.on.doc") }
+                    .buttonStyle(ActionStyle()).disabled(model.history.filtered(service).isEmpty)
+            default: EmptyView()
             }
-        }.padding(20)
+        }
+    }
+
+    private func journal(_ service: ProxyService?) -> some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Picker("Приложение", selection: Binding(get: { service }, set: { page = .journal($0) })) {
+                Text("Все").tag(nil as ProxyService?)
+                ForEach(ProxyService.displayOrder) { Text($0.title).tag(Optional($0)) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Text("Текущий сеанс · последние 200 событий").font(.callout).foregroundStyle(p.dim)
+            EventList(events: model.history.filtered(service))
+        }
     }
 
     private var servers: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            if let activity = model.activity {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(activity + "…").font(.system(size: 12)).foregroundStyle(p.dim)
-                }.padding(.bottom, 2)
-            }
-            if !model.profiles.servers.isEmpty {
-                routeSummaryStrip
-            }
-            MicroLabel(title: "Серверы · \(model.profiles.servers.count)")
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Выберите сервер для каждого приложения. Если сбой длится минуту, RelayDesk проверит резерв и переключит только нужный маршрут.")
+                .foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
             if model.profiles.servers.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Добавьте первый VPS").font(.headline)
-                    Text("Можно настроить Tinyproxy или использовать уже работающий локальный прокси на VPS.").foregroundStyle(p.dim)
-                    Button("Добавить сервер") { setup(nil) }.buttonStyle(ActionStyle(highlighted: true))
-                        .disabled(model.activity != nil || model.blocked || model.suspended)
-                }.font(.callout).padding(15).frame(maxWidth: .infinity, alignment: .leading).surface(p)
-            }
-            ForEach(model.profiles.servers) { server in
-                serverRow(server)
-            }
-            if !model.profiles.servers.isEmpty { backupSettings }
-        }
-    }
-
-    private var routeSummaryStrip: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            MicroLabel(title: "Активные маршруты")
-            HStack(spacing: 10) {
-                ForEach(ProxyService.allCases) { service in
-                    routeSummaryCard(for: service)
-                }
-            }
-        }
-    }
-
-    private func routeSummaryCard(for service: ProxyService) -> some View {
-        let active = model.profiles.active(for: service)
-        let health = active == nil ? Health.idle : model.health(for: service)
-        let accent = p.serviceTone(service)
-        let ip = model.snapshot(for: service)?.probe.ip
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: service.symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-                Text(service.title)
-                    .font(.system(size: 12, weight: .semibold))
-                Spacer(minLength: 4)
-                StatusDot(color: p.tone(health), size: 6)
-            }
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(active?.name ?? "Не выбран")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(active == nil ? p.dim : p.ink)
-                        .lineLimit(1)
-                    Text(ip ?? (active == nil ? service.subtitle : health.title))
-                        .font(.system(size: 10, design: ip == nil ? .default : .monospaced))
-                        .foregroundStyle(ip != nil ? p.green : p.dim)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 2)
-                if active != nil {
-                    Button {
-                        switch service {
-                        case .claude: model.openClaude()
-                        case .antigravity: model.openAntigravity()
-                        case .bb: model.openBB()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.forward.app")
-                    }
-                    .buttonStyle(CompactActionStyle(tint: accent))
-                    .help("Открыть \(service.title) через прокси")
-                    .disabled(health != .connected || model.suspended || model.activity != nil || model.blocked)
-                }
-            }
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .surface(p, radius: 10)
-    }
-
-    private var backupSettings: some View {
-        settingsGroup("Резервное подключение") {
-            Picker("Резерв Claude", selection: Binding(get: { model.profiles.backupID }, set: { model.setBackup($0, for: .claude) })) {
-                Text("Выключено").tag(nil as String?)
-                ForEach(model.profiles.availableBackups) { server in
-                    Text(server.name).tag(Optional(server.id))
-                }
-            }.disabled(model.activity != nil || model.suspended || model.blocked)
-            if model.profiles.backupID != nil && model.profiles.backupID == model.profiles.activeID {
-                Text("Сейчас работает резервный VPS. На другой сервер можно вернуться вручную.")
-                    .font(.caption).foregroundStyle(p.dim)
-            } else if model.profiles.availableBackups.isEmpty {
-                Text("Для резерва нужен отдельный VPS с сохранённым исходящим IP.")
-                    .font(.caption).foregroundStyle(p.dim)
+                Text("Добавьте первый сервер, чтобы настроить подключения.").padding(.vertical, 20)
             } else {
-                Text("При длительном сбое RelayDesk проверит резерв и переключится на него, если исходящий IP совпадёт с ожидаемым.")
-                    .font(.caption).foregroundStyle(p.dim)
-            }
-            if model.profiles.servers.contains(where: { $0.supports(.antigravity) }) {
-                Picker("Резерв Antigravity", selection: Binding(get: { model.profiles.geminiBackupID }, set: { model.setBackup($0, for: .antigravity) })) {
-                    Text("Выключено").tag(nil as String?)
-                    ForEach(model.profiles.availableGeminiBackups) { server in
-                        Text(server.name).tag(Optional(server.id))
+                VStack(spacing: 0) {
+                    ForEach(model.profiles.servers) { server in
+                        if server.id != model.profiles.servers.first?.id { Divider() }
+                        serverRow(server)
                     }
-                }.disabled(model.activity != nil || model.suspended || model.blocked)
-            }
-            if model.profiles.servers.contains(where: { $0.supports(.bb) }) {
-                Picker("Резерв BB", selection: Binding(get: { model.profiles.bbBackupID }, set: { model.setBackup($0, for: .bb) })) {
-                    Text("Выключено").tag(nil as String?)
-                    ForEach(model.profiles.availableBBBackups) { server in
-                        Text(server.name).tag(Optional(server.id))
+                }.surface(p)
+                Text("Резервные серверы").font(.system(size: 17, weight: .semibold)).padding(.top, 5)
+                VStack(spacing: 0) {
+                    ForEach(ProxyService.displayOrder) { service in
+                        if service != .antigravity { Divider() }
+                        ServerPicker(model: model, service: service, reserve: true, actions: actions) {
+                            HStack(spacing: 10) {
+                                ServiceIcon(service: service, size: 28)
+                                Text(service.title)
+                                Spacer()
+                                let backup = model.profiles.backup(for: service)
+                                if backup != nil && backup?.id == model.profiles.activeID(for: service) {
+                                    Text("Сейчас активен").foregroundStyle(p.green)
+                                }
+                                Text(backup?.name ?? "Выбрать").foregroundStyle(p.dim).lineLimit(1)
+                                Image(systemName: "chevron.down").font(.caption)
+                            }.foregroundStyle(p.ink).padding(.horizontal, 15).frame(height: 49)
+                        }
                     }
-                }.disabled(model.activity != nil || model.suspended || model.blocked)
+                }.surface(p)
             }
         }
     }
+
     private func serverRow(_ server: Profile) -> some View {
-        let activeServices = ProxyService.allCases.filter { model.profiles.activeID(for: $0) == server.id }
-        let anyActive = !activeServices.isEmpty
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: "server.rack").font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(anyActive ? p.blue : p.quiet).frame(width: 34, height: 34)
-                    .background(p.well, in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
-                        Text(server.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                        if let ip = server.egressIP {
-                            Text(ip)
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundStyle(p.dim)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(p.well, in: RoundedRectangle(cornerRadius: 4))
-                        }
-                        if let region = server.locale?.summary {
-                            Text(region)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(p.dim)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(p.well, in: RoundedRectangle(cornerRadius: 4))
-                                .lineLimit(1)
-                        }
-                    }
-                    Text(server.destination).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.dim)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+        let active = ProxyService.displayOrder.filter { model.profiles.activeID(for: $0) == server.id }
+        let reserve = ProxyService.displayOrder.filter { model.reserve(for: $0)?.id == server.id }
+        let usage = [active.map(\.title).joined(separator: ", "),
+                     reserve.isEmpty ? "" : "Резерв для " + reserve.map(\.title).joined(separator: ", ")]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            ServerFlag(server: server)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(server.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(server.egressIP ?? server.destination).monospaced().textSelection(.enabled)
+                    if let region = server.locale?.summary { Text("· \(region)") }
+                }.font(.system(size: 12)).foregroundStyle(p.dim).lineLimit(1).truncationMode(.middle)
+                Text(usage.isEmpty ? "Не назначен" : usage).font(.system(size: 12)).foregroundStyle(p.dim)
+                if let check = model.checks[server.id] {
+                    Text(check).font(.caption).foregroundStyle(p.dim).textSelection(.enabled)
                 }
-                Spacer(minLength: 4)
-                Menu {
-                    Button("Проверить доступность") { model.test(server) }
-                    Button("Редактировать профиль…") { setup(server) }
-                    if let ip = server.egressIP {
-                        Button("Скопировать ожидаемый IP") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(ip, forType: .string)
-                        }
-                    }
-                    Divider()
-                    Button("Удалить профиль…", role: .destructive) { removing = server; deleteDialog = true }
-                } label: { Image(systemName: "ellipsis.circle").font(.system(size: 16)) }
-                    .menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Действия для \(server.name)").disabled(model.activity != nil || model.suspended)
+            }.help(server.destination)
+            Spacer(minLength: 5)
+            if active.count > 1 {
+                let ready = active.filter { model.health(for: $0) == .connected }.count
+                Label("\(ready) из \(active.count)", systemImage: ready == active.count ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(ready == active.count ? p.green : p.amber).font(.caption).fixedSize()
+                    .help(active.map { "\($0.title) · \(model.health(for: $0).title)" }.joined(separator: "\n"))
+            } else if let service = active.first {
+                let health = model.health(for: service)
+                HStack(spacing: 5) {
+                    Circle().fill(p.tone(health)).frame(width: 7, height: 7)
+                    if health == .connected, let ms = model.snapshot(for: service)?.probe.milliseconds {
+                        Text("\(ms) мс")
+                    } else { Text(health.title) }
+                }.foregroundStyle(p.dim).font(.caption)
             }
-            HStack(spacing: 7) {
-                ForEach(ProxyService.allCases) { service in
-                    if server.supports(service) {
-                        let isActive = model.profiles.activeID(for: service) == server.id
-                        if isActive {
-                            ServiceBadge(service: service, active: true,
-                                         statusColor: p.tone(model.health(for: service)))
-                        } else {
-                            Button { model.select(server, for: service) } label: {
-                                Label("Для \(service.title)", systemImage: service.symbol)
-                            }
-                            .buttonStyle(CompactActionStyle(tint: p.serviceTone(service)))
-                            .help("Подключить \(server.name) для \(service.title) после проверки исходящего IP")
-                            .disabled(model.activity != nil || model.suspended)
-                        }
+            Menu("Назначить") {
+                ForEach(ProxyService.displayOrder.filter { server.supports($0) }) { service in
+                    Button(service.title) {
+                        if model.reserve(for: service)?.id == server.id { prompt = .reserve(service, server.id) }
+                        else { model.select(server, for: service) }
+                    }.disabled(active.contains(service))
+                }
+            }.fixedSize().disabled(!model.available)
+            Menu {
+                Button("Проверить доступность") { model.test(server) }.disabled(model.demo)
+                Button("Редактировать профиль…") { setup(server) }
+                if let ip = server.egressIP {
+                    Button("Скопировать ожидаемый IP") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(ip, forType: .string)
                     }
                 }
-                Spacer(minLength: 0)
-            }
-            if let check = model.checks[server.id] {
-                Text(check).font(.system(size: 11)).foregroundStyle(p.dim).textSelection(.enabled)
-            }
-        }.padding(13).surface(p, radius: 11)
+                Divider()
+                Button("Удалить профиль…", role: .destructive) { removing = server; deleteDialog = true }
+            } label: { Image(systemName: "ellipsis").font(.system(size: 16)) }
+                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                .accessibilityLabel("Действия для \(server.name)").disabled(!model.available)
+        }.padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private var protection: some View {
+        VStack(alignment: .leading, spacing: 15) {
+                settingsGroup("Защита Claude") {
+                    ClientGuardControls(clients: model.claudeGuard.clients)
+                    ClaudeGuardControls(guardModel: model.claudeGuard, setEnabled: model.setClaudeGuard)
+                    if model.notificationAccess == .denied {
+                        Text("Чтобы получать уведомления о блокировке, разрешите уведомления RelayDesk в macOS.")
+                            .font(.caption).foregroundStyle(p.dim)
+                    }
+                }
+        }.onAppear { model.refreshNotificationAccess() }
     }
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 15) {
-            settingsGroup("Защита Claude") {
-                ClientGuardControls(clients: model.claudeGuard.clients)
-                ClaudeGuardControls(guardModel: model.claudeGuard, setEnabled: model.setClaudeGuard)
-                if model.notificationAccess == .denied {
-                    Text("Чтобы получать уведомления о блокировке, разрешите уведомления RelayDesk в macOS.")
-                        .font(.caption).foregroundStyle(p.dim)
+            Picker("Настройки", selection: $preferences) {
+                ForEach(Preferences.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            switch preferences {
+            case .main:
+                settingsGroup("Приложение") {
+                    HStack(spacing: 12) {
+                        Text("Оформление")
+                        Picker("Оформление", selection: Binding(get: { model.theme }, set: { model.setTheme($0) })) {
+                            ForEach(Theme.allCases) { Text($0.title).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                    }
+                    Toggle("Открывать RelayDesk при входе", isOn: Binding(get: { model.loginStatus }, set: { model.setLogin($0) }))
+                    Button("Выключить прокси и выйти") { prompt = .quit }
+                        .buttonStyle(ActionStyle()).disabled(model.activity != nil)
                 }
-            }
-            settingsGroup("Запуск приложений") {
-                serviceAppRow(for: .claude, action: model.openClaude)
-                Rectangle().fill(p.line).frame(height: 1)
-                serviceAppRow(for: .antigravity, action: model.openAntigravity)
-                Rectangle().fill(p.line).frame(height: 1)
-                serviceAppRow(for: .bb, action: model.openBB)
-                Text("RelayDesk проверяет исходящий IP выбранного VPS перед запуском, направляет трафик через локальный прокси и подставляет окружение сервера.")
-                    .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
-                DisclosureGroup("Провайдер agy acp для BB (CLI)") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        let agyPath = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/agy-relaydesk").path
-                        Text(agyPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                        Button("Скопировать путь к agy-relaydesk") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(agyPath, forType: .string)
-                            model.detail = "Путь к agy-relaydesk скопирован."
-                        }.buttonStyle(CompactActionStyle())
-                    }.padding(.top, 6)
-                }.font(.caption).foregroundStyle(p.dim)
-            }
-            settingsGroup("Окружение и приватность") {
-                Toggle("Отдавать часовой пояс, язык и локаль сервера", isOn: Binding(
-                    get: { model.profiles.privacy.syncServerLocale },
-                    set: { value in model.updatePrivacy { $0.syncServerLocale = value } }
-                ))
-                Text("Передаёт TZ, LANG, LC_ALL, --lang, -AppleLanguages и -AppleLocale активного VPS в запускаемые приложения и CLI.")
-                    .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
-                Toggle("Защита WebRTC от утечки локального IP", isOn: Binding(
-                    get: { model.profiles.privacy.protectWebRTC },
-                    set: { value in model.updatePrivacy { $0.protectWebRTC = value } }
-                ))
-                Toggle("Отключать телеметрию Claude Code", isOn: Binding(
-                    get: { model.profiles.privacy.disableClaudeTelemetry },
-                    set: { value in model.updatePrivacy { $0.disableClaudeTelemetry = value } }
-                ))
-                Toggle("Переопределять User-Agent в Electron и Chrome", isOn: Binding(
-                    get: { model.profiles.privacy.overrideUserAgent },
-                    set: { value in model.updatePrivacy { $0.overrideUserAgent = value } }
-                ))
-                if model.profiles.privacy.overrideUserAgent {
-                    HStack(spacing: 8) {
-                        TextField(PrivacySettings.defaultUserAgent, text: Binding(
-                            get: { model.profiles.privacy.customUserAgent ?? PrivacySettings.defaultUserAgent },
-                            set: { value in
-                                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                                model.updatePrivacy {
-                                    $0.customUserAgent = trimmed.isEmpty || trimmed == PrivacySettings.defaultUserAgent ? nil : trimmed
+                settingsGroup("Уведомления") {
+                    Toggle("Уведомлять о длительных сбоях", isOn: Binding(get: { model.notify }, set: { model.setNotifications($0) }))
+                    Button("Открыть настройки уведомлений") { model.openNotificationSettings() }
+                        .buttonStyle(ActionStyle())
+                    if model.notificationAccess == .denied {
+                        Text("В системных настройках выберите RelayDesk и включите «Допуск уведомлений».")
+                            .font(.caption).foregroundStyle(p.dim)
+                    }
+                }
+            case .privacy:
+                settingsGroup("Окружение и приватность") {
+                    Toggle("Отдавать часовой пояс, язык и локаль сервера", isOn: Binding(
+                        get: { model.profiles.privacy.syncServerLocale },
+                        set: { value in model.updatePrivacy { $0.syncServerLocale = value } }
+                    ))
+                    Text("Передаёт TZ, LANG, LC_ALL, --lang, -AppleLanguages и -AppleLocale активного VPS в запускаемые приложения и CLI.")
+                        .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+                    Toggle("Защита WebRTC от утечки локального IP", isOn: Binding(
+                        get: { model.profiles.privacy.protectWebRTC },
+                        set: { value in model.updatePrivacy { $0.protectWebRTC = value } }
+                    ))
+                    Toggle("Отключать телеметрию Claude Code", isOn: Binding(
+                        get: { model.profiles.privacy.disableClaudeTelemetry },
+                        set: { value in model.updatePrivacy { $0.disableClaudeTelemetry = value } }
+                    ))
+                    Toggle("Переопределять User-Agent в Electron и Chrome", isOn: Binding(
+                        get: { model.profiles.privacy.overrideUserAgent },
+                        set: { value in model.updatePrivacy { $0.overrideUserAgent = value } }
+                    ))
+                    if model.profiles.privacy.overrideUserAgent {
+                        HStack(spacing: 8) {
+                            TextField(PrivacySettings.defaultUserAgent, text: Binding(
+                                get: { model.profiles.privacy.customUserAgent ?? PrivacySettings.defaultUserAgent },
+                                set: { value in
+                                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    model.updatePrivacy {
+                                        $0.customUserAgent = trimmed.isEmpty || trimmed == PrivacySettings.defaultUserAgent ? nil : trimmed
+                                    }
                                 }
+                            )).textFieldStyle(.roundedBorder).font(.system(size: 11, design: .monospaced))
+                            if model.profiles.privacy.customUserAgent != nil {
+                                Button("Сбросить") {
+                                    model.updatePrivacy { $0.customUserAgent = nil }
+                                }.buttonStyle(CompactActionStyle())
                             }
-                        )).textFieldStyle(.roundedBorder).font(.system(size: 11, design: .monospaced))
-                        if model.profiles.privacy.customUserAgent != nil {
-                            Button("Сбросить") {
-                                model.updatePrivacy { $0.customUserAgent = nil }
-                            }.buttonStyle(CompactActionStyle())
                         }
                     }
                 }
-            }
-            settingsGroup("Приложение") {
-                HStack(spacing: 12) {
-                    Text("Оформление")
-                    Picker("Оформление", selection: Binding(get: { model.theme }, set: { model.setTheme($0) })) {
-                        ForEach(Theme.allCases) { Text($0.title).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+            case .launch:
+                settingsGroup("Запуск приложений") {
+                    serviceAppRow(for: .claude, action: model.openClaude)
+                    Rectangle().fill(p.line).frame(height: 1)
+                    serviceAppRow(for: .antigravity, action: model.openAntigravity)
+                    Rectangle().fill(p.line).frame(height: 1)
+                    serviceAppRow(for: .bb, action: model.openBB)
+                    Text("RelayDesk проверяет исходящий IP выбранного VPS перед запуском, направляет трафик через локальный прокси и подставляет окружение сервера.")
+                        .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+                    DisclosureGroup("Провайдер agy acp для BB (CLI)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            let agyPath = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/agy-relaydesk").path
+                            Text(agyPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                            Button("Скопировать путь к agy-relaydesk") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(agyPath, forType: .string)
+                                model.detail = "Путь к agy-relaydesk скопирован."
+                            }.buttonStyle(CompactActionStyle())
+                        }.padding(.top, 6)
+                    }.font(.caption).foregroundStyle(p.dim)
                 }
-                Toggle("Открывать RelayDesk при входе", isOn: Binding(get: { model.loginStatus }, set: { model.setLogin($0) }))
-                Button("Выключить прокси и выйти") { model.powerOffAndQuit() }
-                    .buttonStyle(ActionStyle()).disabled(model.activity != nil)
-            }
-            settingsGroup("Уведомления") {
-                Toggle("Уведомлять о длительных сбоях", isOn: Binding(get: { model.notify }, set: { model.setNotifications($0) }))
-                Button("Открыть настройки уведомлений") { model.openNotificationSettings() }
-                    .buttonStyle(ActionStyle())
-                if model.notificationAccess == .denied {
-                    Text("В системных настройках выберите RelayDesk и включите «Допуск уведомлений».")
-                        .font(.caption).foregroundStyle(p.dim)
+                settingsGroup("Маршрутизация приложений") {
+                    Text("Локальный HTTP / HTTPS-прокси")
+                    Text(Ports.proxy).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    Text("Claude Code может использовать локальный прокси напрямую. Перезапустите его после настройки. RelayDesk не видит трафик запущенной сессии Claude Code или Claude Desktop.")
+                        .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Настроить Claude Code…") { configureDialog = true }
+                        Button("Проверить API Claude") { model.testAPI() }.disabled(model.health != .connected)
+                    }.buttonStyle(ActionStyle()).disabled(model.activity != nil || model.blocked)
+                    Divider()
+                    Text("Браузер и VPN").fontWeight(.semibold)
+                    Text("VPN может переопределять системный PAC. При включённой защите отдельный Chrome отправляет запросы к Claude через шлюз RelayDesk. Остальные сайты используют текущий сетевой маршрут Mac.")
+                        .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+                    Button(model.claudeGuard.enabled ? "Открыть отдельный Chrome с защитой Claude" : "Открыть Chrome через прокси") {
+                        model.openBrowser()
+                    }.buttonStyle(ActionStyle())
+                        .disabled((model.health != .connected && !model.claudeGuard.enabled) || model.activity != nil)
                 }
-            }
-            settingsGroup("Маршрутизация приложений") {
-                Text("Локальный HTTP / HTTPS-прокси")
-                Text(Ports.proxy).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                Text("Claude Code может использовать локальный прокси напрямую. Перезапустите его после настройки. RelayDesk не видит трафик запущенной сессии Claude Code или Claude Desktop.")
-                    .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Настроить Claude Code…") { configureDialog = true }
-                    Button("Проверить API Claude") { model.testAPI() }.disabled(model.health != .connected)
-                }.buttonStyle(ActionStyle()).disabled(model.activity != nil || model.blocked)
-                Divider()
-                Text("Браузер и VPN").fontWeight(.semibold)
-                Text("VPN может переопределять системный PAC. При включённой защите отдельный Chrome отправляет запросы к Claude через шлюз RelayDesk. Остальные сайты используют текущий сетевой маршрут Mac.")
-                    .font(.caption).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
-                Button(model.claudeGuard.enabled ? "Открыть отдельный Chrome с защитой Claude" : "Открыть Chrome через прокси") {
-                    model.openBrowser()
-                }.buttonStyle(ActionStyle())
-                    .disabled((model.health != .connected && !model.claudeGuard.enabled) || model.activity != nil)
+            case .about: about
             }
         }.onAppear { model.refreshNotificationAccess() }
     }
@@ -421,13 +428,13 @@ struct Workspace: View {
                 BrandGlyph(size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("RelayDesk").font(.headline)
-                    Text("Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.18")")
+                    Text("Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.2.0")")
                         .foregroundStyle(p.dim)
                 }
             }.padding(.bottom, 4)
             Text("Приватный HTTP-прокси через SSH для macOS. RelayDesk — независимое приложение, не связанное с Anthropic.")
                 .foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
-            Button("Выключить прокси и выйти") { model.powerOffAndQuit() }
+            Button("Выключить прокси и выйти") { prompt = .quit }
                 .buttonStyle(ActionStyle()).disabled(model.activity != nil)
         }
     }
@@ -436,11 +443,7 @@ struct Workspace: View {
         let health = active == nil ? Health.idle : model.health(for: service)
         let accent = p.serviceTone(service)
         return HStack(spacing: 10) {
-            Image(systemName: service.symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 26, height: 26)
-                .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            ServiceIcon(service: service, size: 26)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(service.title).font(.system(size: 13, weight: .semibold))

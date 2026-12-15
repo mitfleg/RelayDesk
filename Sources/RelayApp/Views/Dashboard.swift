@@ -1,278 +1,531 @@
 import SwiftUI
 import RelayCore
 
+enum RelayPrompt: Equatable {
+    case stop, restart(ProxyService), reserve(ProxyService, String), quit
+    case choose(ProxyService, Bool)
+
+    var title: String {
+        switch self {
+        case .stop: return "Выключить прокси?"
+        case .choose(let service, let reserve): return "\(reserve ? "Резерв" : "Сервер") для \(service.title)"
+        case .restart(let service): return "Перезапустить SSH для \(service.title)?"
+        case .reserve: return "Перейти на резерв?"
+        case .quit: return "Выключить прокси и выйти?"
+        }
+    }
+
+    var action: String {
+        switch self {
+        case .stop: return "Выключить все"
+        case .choose: return "Выбрать"
+        case .restart: return "Перезапустить"
+        case .reserve: return "Переключить"
+        case .quit: return "Выключить и выйти"
+        }
+    }
+}
+
+struct RouteActions {
+    let navigate: (Page) -> Void
+    let addServer: () -> Void
+    let confirm: (RelayPrompt) -> Void
+}
+
+@MainActor
+struct ConfirmAction: ViewModifier {
+    @ObservedObject var model: Session
+    @Binding var prompt: RelayPrompt?
+    let actions: RouteActions
+
+    func body(content: Content) -> some View {
+        content.disabled(prompt != nil)
+            .overlay {
+                if let question = prompt {
+                    ZStack {
+                        Color.black.opacity(0.24).ignoresSafeArea().onTapGesture { prompt = nil }
+                        if case let .choose(service, reserve) = question {
+                            ServerList(model: model, service: service, reserve: reserve, actions: actions, prompt: $prompt)
+                        } else {
+                            VStack(alignment: .leading, spacing: 13) {
+                                Text(question.title).font(.headline)
+                                Text(message(question)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                                HStack {
+                                    Spacer()
+                                    Button("Отмена") { prompt = nil }.keyboardShortcut(.cancelAction)
+                                    Button(question.action) { prompt = nil; accept(question) }
+                                        .buttonStyle(.borderedProminent).disabled(model.activity != nil)
+                                }
+                            }.padding(20).frame(maxWidth: 350).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        }
+                    }
+                }
+            }
+    }
+
+    private func message(_ prompt: RelayPrompt) -> String {
+        switch prompt {
+        case .choose: return prompt.title
+        case .stop, .quit: return "Остановятся все SSH-туннели. Текущие запросы могут прерваться. Серверы и настройки сохранятся."
+        case .restart(let service): return "Активные запросы \(service.title) могут прерваться. Другие маршруты продолжат работать."
+        case .reserve(let service, _):
+            let target = model.reserve(for: service)?.name ?? "—"
+            return "После проверки IP переключим \(service.title) на «\(target)». Другие маршруты сохранятся."
+        }
+    }
+
+    private func accept(_ question: RelayPrompt) {
+        switch question {
+        case .choose: return
+        case .stop: model.setPower(false)
+        case .quit: model.powerOffAndQuit()
+        case .restart(let service): model.restartRoute(service)
+        case .reserve(let service, let id):
+            guard let backup = model.reserve(for: service), backup.id == id else {
+                model.error = "Резерв изменился. Проверьте выбранный сервер."
+                return
+            }
+            model.select(backup, for: service)
+        }
+    }
+}
+
+@MainActor
+struct ProxySwitch: View {
+    @ObservedObject var model: Session
+    let actions: RouteActions
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if !compact { Text(model.suspended ? "Прокси выключен" : model.assigned.isEmpty ? "Нет маршрутов" : "Прокси включён") }
+            let on = !model.suspended && !model.assigned.isEmpty
+            Button {
+                if on { actions.confirm(.stop) } else { model.setPower(true) }
+            } label: {
+                Capsule().fill(on ? Color(hex: 0x16AC73) : Color.secondary)
+                    .frame(width: 34, height: 20)
+                    .overlay(alignment: on ? .trailing : .leading) {
+                        Circle().fill(.white).shadow(color: .black.opacity(0.2), radius: 1)
+                            .frame(width: 16, height: 16).padding(2)
+                    }
+            }.buttonStyle(.plain).accessibilityLabel("Прокси").accessibilityValue(on ? "Включён" : "Выключен")
+            .disabled(model.demo || model.blocked || model.activity != nil || (!model.suspended && model.assigned.isEmpty))
+            .help(model.suspended ? "Включить прокси" : "Выключить все маршруты")
+        }.font(.system(size: 13, weight: .medium))
+    }
+}
+
+@MainActor
+struct OperationNotice: View {
+    @ObservedObject var model: Session
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let p = Palette(scheme)
+        if let message = model.error ?? model.activity ?? model.detail {
+            let tone = model.error != nil ? p.red : p.blue
+            HStack(spacing: 9) {
+                if model.activity != nil { ProgressView().controlSize(.small) }
+                else { Image(systemName: model.error == nil ? "info.circle" : "exclamationmark.triangle") }
+                Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if model.activity == nil && !model.blocked {
+                    Button { model.error = nil; model.detail = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("Закрыть сообщение")
+                }
+            }.foregroundStyle(tone).padding(10).background(tone.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
 @MainActor
 struct Dashboard: View {
     @ObservedObject var model: Session
-    var showServers: () -> Void
-    var showSettings: () -> Void
-    var addServer: () -> Void
-    var dismiss: () -> Void
-    @State private var copiedAt: Date?
+    let show: (Page) -> Void
+    let addServer: () -> Void
+    let dismiss: () -> Void
+    @State private var route: ProxyService?
+    @State private var prompt: RelayPrompt?
     @Environment(\.colorScheme) private var scheme
     private var p: Palette { Palette(scheme) }
-    private var route: Routes? { model.snapshot?.routes }
-    private var health: Health { model.health }
-    private var overall: Health { model.overallHealth }
-    private var activeServices: [ProxyService] {
-        ProxyService.allCases.filter { model.profiles.active(for: $0) != nil }
+    private var actions: RouteActions {
+        RouteActions(navigate: { page in
+            if case .route(let service) = page { route = service }
+            else { show(page) }
+        }, addServer: addServer, confirm: { prompt = $0 })
     }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header.padding(.horizontal, 18).padding(.vertical, 15)
-            Divider().overlay(p.line)
-            if let notice = model.protectionNotice {
-                ProtectionBanner(notice: notice, showSettings: showSettings)
-            }
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if route != nil {
+                    Button { route = nil } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Назад")
+                } else { BrandGlyph(size: 28) }
+                Text(route == nil ? "RelayDesk" : "Маршрут").font(.system(size: 17, weight: .semibold))
+                Spacer()
+                ProxySwitch(model: model, actions: actions, compact: true)
+                Button { show(.settings) } label: { Image(systemName: "slider.horizontal.3") }.help("Настройки")
+                Button(action: dismiss) { Image(systemName: "xmark") }.help("Скрыть панель")
+            }.buttonStyle(.plain).padding(.horizontal, 18).frame(height: 60)
+            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if model.profiles.servers.isEmpty && overall == .idle {
-                        onboarding
+                VStack(alignment: .leading, spacing: 12) {
+                    OperationNotice(model: model)
+                    if let route {
+                        RouteDetail(model: model, service: route, actions: actions, compact: true)
                     } else {
-                        connection
-                        if !activeServices.isEmpty {
-                            allRoutesCard
-                        }
-                        if model.profiles.active != nil {
-                            readings
-                        }
-                        diagnostics
+                        Overview(model: model, actions: actions, compact: true)
                     }
-                    if let error = model.error { message(error, color: p.red, symbol: "exclamationmark.circle") }
-                    else if let activity = model.activity { message(activity + "…", color: p.blue, symbol: "ellipsis.circle") }
-                }.padding(.horizontal, 18).padding(.vertical, 15)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: .infinity)
-            Divider().overlay(p.line)
-            footer.padding(.horizontal, 18).padding(.vertical, 13)
+                }.padding(.horizontal, 18).padding(.vertical, 14)
+            }.id(route)
+            Divider()
+            HStack(spacing: 16) {
+                Button { show(.servers) } label: { Label("Серверы", systemImage: "server.rack") }
+                Button { show(.journal(nil)) } label: { Label("Журнал", systemImage: "clock.arrow.circlepath") }
+                Spacer(minLength: 0)
+                Button { show(route.map(Page.route) ?? .overview) } label: {
+                    Label("Развернуть", systemImage: "macwindow").foregroundStyle(p.blue)
+                }
+            }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(p.dim)
+                .padding(.horizontal, 18).frame(height: 52).background(p.base)
         }
-        .frame(maxWidth: .infinity)
-        .background(p.base)
-        .foregroundStyle(p.ink)
-        .tint(p.blue)
+        .background(p.panel).foregroundStyle(p.ink).tint(p.blue)
+        .modifier(ConfirmAction(model: model, prompt: $prompt, actions: actions))
+        .onReceive(NotificationCenter.default.publisher(for: StatusPanel.didDismiss)) { _ in
+            prompt = nil
+            route = nil
+        }
         .accessibilityIdentifier("relay-dashboard")
     }
+}
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            BrandGlyph()
-            VStack(alignment: .leading, spacing: 2) {
-                Text("RelayDesk").font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                Text("Менеджер прокси").font(.system(size: 11, weight: .medium)).foregroundStyle(p.dim).lineLimit(1)
-            }.fixedSize(horizontal: true, vertical: false)
-            Spacer(minLength: 4)
-            Button(action: showServers) {
-                Label("Серверы", systemImage: "server.rack")
-            }.buttonStyle(ActionStyle()).fixedSize()
-            Button { model.powerOffAndQuit() } label: {
-                Label("Выход", systemImage: "power")
-            }.buttonStyle(ActionStyle()).fixedSize()
-                .disabled(model.activity != nil)
-                .accessibilityLabel("Выключить прокси и выйти")
-                .help("Выключить прокси и выйти")
-            Button(action: dismiss) { Image(systemName: "xmark") }
-                .buttonStyle(ActionStyle()).fixedSize()
-                .accessibilityLabel("Закрыть панель")
-                .help("Закрыть панель (Esc)")
+@MainActor
+struct Overview: View {
+    @ObservedObject var model: Session
+    let actions: RouteActions
+    var compact = false
+    @Environment(\.colorScheme) private var scheme
+    private var p: Palette { Palette(scheme) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 12 : model.protectionNotice == nil ? 19 : 14) {
+            SummaryPanel(model: model, actions: actions, compact: compact)
+            if let notice = model.protectionNotice, model.profiles.active != nil {
+                ProtectionBanner(notice: notice, showSettings: { actions.navigate(.protection) })
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            if !model.profiles.servers.isEmpty {
+                VStack(spacing: compact ? 2 : 12) {
+                    HStack {
+                        Text("Приложения").font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink)
+                        Spacer()
+                        if compact {
+                            Button(action: model.refresh) { Label("Проверить", systemImage: "arrow.clockwise") }
+                                .disabled(!model.available || model.refreshing)
+                        } else {
+                            Button { actions.navigate(.servers) } label: { Text("Все серверы"); Image(systemName: "chevron.right") }
+                        }
+                    }.buttonStyle(.plain).foregroundStyle(p.blue)
+                    VStack(spacing: 0) {
+                        ForEach(ProxyService.displayOrder) { service in
+                            if service != .antigravity { Divider() }
+                            AppRouteRow(model: model, service: service, actions: actions, compact: compact)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(compact ? Color.clear : p.line).allowsHitTesting(false))
+                }
+            }
+            if compact {
+                HStack {
+                    if model.protectionNotice == nil && model.profiles.active != nil {
+                        Button { actions.navigate(.protection) } label: {
+                            Label("Защита Claude включена", systemImage: "checkmark.shield").foregroundStyle(p.green)
+                        }.buttonStyle(.plain)
+                    }
+                    Spacer()
+                    LastCheck(model: model)
+                }.font(.system(size: 12))
+            } else if !model.history.events.isEmpty {
+                VStack(spacing: 9) {
+                    HStack {
+                        Text("Последние события").font(.system(size: 17, weight: .semibold))
+                        Spacer()
+                        Button { actions.navigate(.journal(nil)) } label: {
+                            Text("Весь журнал"); Image(systemName: "chevron.right")
+                        }.buttonStyle(.plain).foregroundStyle(p.blue)
+                    }
+                    EventList(events: Array(model.history.filtered(nil).prefix(3)))
+                }
+            }
         }
     }
+}
 
-    private var connection: some View {
-        let primaryLatency = ProxyService.allCases.compactMap { model.snapshot(for: $0)?.probe.milliseconds }.first
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: overall.icon).font(.system(size: 18, weight: .medium)).foregroundStyle(p.tone(overall)).accessibilityHidden(true)
-                Text(overall.title).font(.system(size: 23, weight: .semibold)).tracking(-0.6)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                if let latency = primaryLatency, overall != .reconnecting {
-                    Tag(title: "\(latency) мс", tone: p.tone(overall)).accessibilityLabel("Время запроса: \(latency) мс")
-                }
-            }
-            Text(overall.explanation).font(.system(size: 12)).foregroundStyle(p.dim)
-            if model.profiles.backupID != nil && model.profiles.activeID == model.profiles.backupID {
-                Label("Для Claude выбран резервный VPS", systemImage: "arrow.triangle.branch")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(p.blue)
-            }
-            if model.profiles.active != nil {
-                pathStrip
-            }
-        }.padding(13).surface(p)
-    }
-
-    private var pathStrip: some View {
-        HStack(spacing: 10) {
-            pathNode("MAC", "laptopcomputer", color: p.blue)
-            routeLine(model.snapshot?.listener == true ? p.blue : p.line)
-            pathNode("SSH", "lock.shield", color: model.snapshot?.agentRunning == true ? p.blue : p.quiet)
-            routeLine(health == .connected ? p.green : p.line)
-            pathNode("VPS", "server.rack", color: p.tone(health))
-        }.padding(.horizontal, 9).padding(.vertical, 7)
-            .background(p.well, in: RoundedRectangle(cornerRadius: 6))
-            .accessibilityHidden(true)
-    }
-    private func pathNode(_ title: String, _ icon: String, color: Color) -> some View {
-        Label(title, systemImage: icon).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(color)
-    }
-    private func routeLine(_ c: Color) -> some View {
-        HStack(spacing: 0) {
-            Rectangle().fill(c.opacity(0.7)).frame(height: 1)
-            Image(systemName: "chevron.right").font(.system(size: 7, weight: .bold)).foregroundStyle(c)
+@MainActor
+struct LastCheck: View {
+    @ObservedObject var model: Session
+    var body: some View {
+        if !model.suspended, let date = model.assigned.compactMap({ model.snapshot(for: $0)?.checkedAt }).max() {
+            Text(date, format: .dateTime.hour().minute().second().locale(Locale(identifier: "ru_RU")))
+                .monospacedDigit().foregroundStyle(.secondary).help("Последняя проверка")
         }
     }
+}
 
-    private var readings: some View {
-        VStack(spacing: 0) {
-            entry("Исходящий IP", value: health == .reconnecting ? "—" : model.snapshot?.probe.ip ?? "—",
-                  color: health == .connected ? p.green : p.ink, mono: true)
-            rowDivider
-            entry("SSH-туннель", value: model.snapshot.map { $0.agentRunning && $0.listener ? "Работает" : "Не готов" } ?? "—",
-                  color: model.snapshot.map { $0.agentRunning && $0.listener ? p.green : p.amber } ?? p.quiet)
-            rowDivider
-            entry("HTTP-прокси", value: model.snapshot.map { $0.probe.proxyResponded ? "CONNECT прошёл" : "Нет ответа" } ?? "—",
-                  color: model.snapshot.map { $0.probe.proxyResponded ? p.green : p.amber } ?? p.quiet)
-            rowDivider
-            entry("Claude Code", value: route.map { $0.codeConfigured ? "Настроен прокси" : "Не настроен" } ?? "—",
-                  color: route?.codeConfigured == true ? p.blue : p.quiet)
-            rowDivider
-            entry("Claude Desktop / браузер", value: "Не проверено", color: p.quiet)
-                .help("RelayDesk измеряет исходящий IP туннеля. Фактический маршрут этих приложений нужно проверить отдельно.")
-        }.padding(.horizontal, 12).surface(p)
-    }
-    private var rowDivider: some View { Rectangle().fill(p.line).frame(height: 1) }
-    private func entry(_ title: String, value: String, color: Color, mono: Bool = false) -> some View {
-        HStack {
-            Text(title).foregroundStyle(p.dim)
-            Spacer(minLength: 4)
-            Text(value).font(.system(size: 12, weight: .medium, design: mono ? .monospaced : .default))
-                .foregroundStyle(color).textSelection(.enabled)
-        }.font(.system(size: 12)).padding(.vertical, 5)
-            .accessibilityElement(children: .combine)
-    }
-
-    private var allRoutesCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MicroLabel(title: "Активные маршруты")
-            ForEach(Array(activeServices.enumerated()), id: \.element) { idx, service in
-                if idx > 0 { rowDivider }
-                serviceRouteRow(for: service)
+@MainActor
+private struct SummaryPanel: View {
+    @ObservedObject var model: Session
+    let actions: RouteActions
+    let compact: Bool
+    @Environment(\.colorScheme) private var scheme
+    private var p: Palette { Palette(scheme) }
+    private var healthy: Bool { model.overallHealth == .connected && model.assigned.count == 3 }
+    private var problem: ProxyService? { model.blocked || model.suspended ? nil : model.attention }
+    private var title: String {
+        if model.blocked { return "Профили недоступны" }
+        if model.suspended { return "Прокси выключен" }
+        if model.profiles.servers.isEmpty && model.activity == nil { return "Добавьте первый сервер" }
+        if let service = problem {
+            if model.changing.contains(service) { return "\(service.title) · переподключение" }
+            switch model.issue(for: service) {
+            case .unverified: return "\(service.title) · IP не подтверждён"
+            case .mismatch: return "\(service.title) · IP не совпадает"
+            default: return "\(service.title) без связи"
             }
-        }.padding(12).surface(p)
+        }
+        if healthy { return compact ? "Все 3 маршрута работают" : "Все маршруты работают" }
+        if model.overallHealth == .checking { return "Проверяем соединение" }
+        return model.assigned.isEmpty ? "Назначьте сервер" : "Активные маршруты работают"
     }
-
-    private func serviceRouteRow(for service: ProxyService) -> some View {
-        let server = model.profiles.active(for: service)
-        let serviceHealth = model.health(for: service)
-        let snap = model.snapshot(for: service)
-        let accent = p.serviceTone(service)
-        let ip = serviceHealth == .reconnecting ? nil : snap?.probe.ip
-        return HStack(spacing: 10) {
-            Image(systemName: service.symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 24, height: 24)
-                .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(service.title).font(.system(size: 12, weight: .semibold))
-                    Text("· \(server?.name ?? "—")").font(.system(size: 12)).foregroundStyle(p.dim).lineLimit(1)
+    private var hint: String {
+        if model.blocked { return "Проверьте сообщение об ошибке." }
+        if model.suspended { return "Профили и настройки сохранены." }
+        if model.profiles.servers.isEmpty { return "Подключите VPS по SSH и выберите приложения." }
+        if let service = problem {
+            return model.issue(for: service)?.hint(service) ?? "Дождитесь проверки сервера."
+        }
+        if model.overallHealth == .checking { return "Проверяем SSH и исходящий IP." }
+        if !healthy { return "Выберите сервер для остальных приложений." }
+        return "Исходящий IP проверен для каждого приложения."
+    }
+    var body: some View {
+        let count = model.assigned.filter { model.health(for: $0) == .connected }.count
+        let tone = p.tone(model.overallHealth)
+        let accent = healthy || model.assigned.isEmpty ? p.blue : tone
+        VStack(alignment: .leading, spacing: compact ? 6 : 9) {
+            Label("Подключено \(count) из 3", systemImage: model.overallHealth.icon)
+                .font(.system(size: compact ? 12 : 13, weight: .medium)).foregroundStyle(tone)
+            Text(title).font(.system(size: compact ? 18 : 25, weight: .semibold)).tracking(-0.5)
+            if !compact || !healthy {
+                Text(hint).font(.system(size: 13)).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.blocked {
+                if model.suspended {
+                    Button("Включить прокси") { model.setPower(true) }
+                        .buttonStyle(.borderedProminent).disabled(model.activity != nil || model.demo)
+                } else if model.profiles.servers.isEmpty {
+                    Button(action: actions.addServer) { Label("Добавить сервер", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent).disabled(model.activity != nil)
+                } else if let problem {
+                    HStack {
+                        Button(action: model.refresh) { Label("Проверить снова", systemImage: "arrow.clockwise") }
+                            .buttonStyle(.borderedProminent).disabled(model.refreshing)
+                        if let backup = model.reserve(for: problem) {
+                            Button("На резерв") { actions.confirm(.reserve(problem, backup.id)) }.buttonStyle(ActionStyle())
+                        }
+                    }.padding(.top, 3).disabled(!model.available)
                 }
-                HStack(spacing: 6) {
-                    StatusDot(color: p.tone(serviceHealth), size: 5.5)
-                    Text(ip ?? serviceHealth.title)
-                        .font(.system(size: 11, design: ip == nil ? .default : .monospaced))
-                        .foregroundStyle(ip != nil ? p.green : p.dim)
-                        .lineLimit(1)
-                    if let region = server?.locale?.summary {
-                        Text("· \(region)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(p.quiet)
-                            .lineLimit(1)
+            }
+        }
+        .padding(compact ? 16 : 24)
+        .frame(maxWidth: .infinity, minHeight: compact ? 88 : model.protectionNotice == nil ? 148 : 130, alignment: .leading)
+        .background(alignment: .trailing) {
+            if healthy {
+                GeometryReader { geo in
+                    RouteGlobe(dark: p.dark).equatable()
+                        .frame(width: min(geo.size.width * (compact ? 0.46 : 0.51),
+                                          geo.size.height * 2.64, max(0, geo.size.width - (compact ? 214 : 374))))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+        .background(LinearGradient(colors: [accent.opacity(p.dark ? 0.11 : 0.07), accent.opacity(p.dark ? 0.25 : 0.16)],
+                                   startPoint: .leading, endPoint: .trailing))
+        .clipShape(RoundedRectangle(cornerRadius: compact ? 12 : 16))
+    }
+}
+
+@MainActor
+struct ServerPicker<Content: View>: View {
+    @ObservedObject var model: Session
+    let service: ProxyService
+    var reserve = false
+    let actions: RouteActions
+    @ViewBuilder let label: () -> Content
+
+    var body: some View {
+        Button { actions.confirm(.choose(service, reserve)) } label: { label().contentShape(Rectangle()) }
+            .buttonStyle(.plain).disabled(!model.available)
+            .help(reserve ? "Назначить резерв для \(service.title)" : "Изменить сервер для \(service.title)")
+    }
+}
+
+@MainActor
+private struct ServerList: View {
+    @ObservedObject var model: Session
+    let service: ProxyService
+    let reserve: Bool
+    let actions: RouteActions
+    @Binding var prompt: RelayPrompt?
+    @Environment(\.colorScheme) private var scheme
+    private var p: Palette { Palette(scheme) }
+
+    var body: some View {
+        let options = reserve ? model.profiles.availableBackups(for: service) :
+            model.profiles.servers.filter { $0.supports(service) }
+        let selected = reserve ? model.profiles.backupID(for: service) : model.profiles.activeID(for: service)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(prompt?.title ?? "").font(.system(size: 18, weight: .semibold))
+            Text(reserve ? "После минуты сбоя проверим резерв и переключим только этот маршрут." :
+                    "Перед переключением проверим соединение и исходящий IP.")
+                .foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(options) { server in
+                        Button {
+                            prompt = nil
+                            if reserve { model.setBackup(server.id, for: service) }
+                            else if model.reserve(for: service)?.id == server.id { actions.confirm(.reserve(service, server.id)) }
+                            else { model.select(server, for: service) }
+                        } label: {
+                            HStack(spacing: 11) {
+                                ServerFlag(server: server)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(server.name).fontWeight(.semibold).lineLimit(1)
+                                    Text(server.egressIP ?? "IP не задан").monospaced().foregroundStyle(p.dim).font(.caption)
+                                }
+                                Spacer()
+                                if selected == server.id { Image(systemName: "checkmark").foregroundStyle(p.blue) }
+                                else if !reserve && model.reserve(for: service)?.id == server.id {
+                                    Text("Резерв").foregroundStyle(p.dim)
+                                }
+                            }.padding(.horizontal, 12).frame(height: 53)
+                                .background(selected == server.id ? p.blue.opacity(0.10) : .clear)
+                                .contentShape(Rectangle())
+                        }
+                        if server.id != options.last?.id || reserve { Divider() }
                     }
-                }
-            }
-            Spacer(minLength: 4)
-            Button("Открыть") {
-                switch service {
-                case .claude: model.openClaude()
-                case .antigravity: model.openAntigravity()
-                case .bb: model.openBB()
-                }
-            }
-            .buttonStyle(CompactActionStyle(tint: accent))
-            .disabled(serviceHealth != .connected || model.suspended || model.activity != nil || model.blocked)
-        }.padding(.vertical, 2)
-    }
-
-    private var diagnostics: some View {
-        DisclosureGroup(isExpanded: $model.diagnosticsExpanded) {
-            VStack(spacing: 0) {
-                entry("Ожидаемый IP", value: model.profiles.active?.egressIP ?? "—", color: p.dim, mono: true)
-                entry("Локальный Claude", value: "127.0.0.1:\(Ports.local)", color: p.dim, mono: true)
-                if model.profiles.gemini != nil {
-                    entry("Локальный Antigravity", value: "127.0.0.1:\(Ports.gemini)", color: p.dim, mono: true)
-                }
-                if model.profiles.bb != nil {
-                    entry("Локальный BB", value: "127.0.0.1:\(Ports.bb)", color: p.dim, mono: true)
-                }
-                entry("PAC-сервер", value: route?.pacService == true ? "Отвечает" : "Не обнаружен", color: p.dim)
-                entry("Служба PAC", value: route?.pacAgent == true ? "Работает" : "Не обнаружен", color: p.dim)
-                entry("PAC для Wi-Fi", value: route?.wifiPAC == true ? "Настроен прокси" : "Не обнаружен", color: p.dim)
-                entry("Системный PAC", value: route?.pacEffective == true ? "Виден в macOS" : "Не виден", color: p.dim)
-                if let reach = model.snapshot?.sshReachable { entry("SSH-порт", value: reach ? "Доступен" : "Недоступен", color: p.dim) }
-                if let detail = model.snapshot?.probe.detail {
-                    Text(detail).font(.system(size: 11)).foregroundStyle(p.dim).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                }
-                Button {
-                    if model.copyDiagnostics() { copiedAt = Date() }
-                } label: {
-                    Label(copiedAt == nil ? "Скопировать диагностику" : "Диагностика скопирована",
-                          systemImage: copiedAt == nil ? "doc.on.doc" : "checkmark")
-                }.buttonStyle(ActionStyle()).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 9)
-                    .help("Скопировать результаты проверок без ключей, паролей и внешних IP")
-                    .task(id: copiedAt) {
-                        guard copiedAt != nil else { return }
-                        try? await Task.sleep(for: .seconds(2))
-                        if !Task.isCancelled { copiedAt = nil }
+                    if reserve {
+                        Button {
+                            prompt = nil
+                            model.setBackup(nil, for: service)
+                        } label: {
+                            HStack {
+                                Text("Без резерва")
+                                Spacer()
+                                if selected == nil { Image(systemName: "checkmark").foregroundStyle(p.blue) }
+                            }.padding(12).contentShape(Rectangle())
+                        }
+                    } else if options.isEmpty {
+                        Text("Для этого приложения ещё нет серверов.").padding(12)
                     }
-            }.padding(8)
-        } label: {
+                }.buttonStyle(.plain).disabled(!model.available)
+            }.frame(height: CGFloat(min(275, max(52, 54 * options.count + (reserve ? 44 : 0)))))
+                .surface(p)
             HStack {
-                Label("Диагностика", systemImage: "waveform.path").font(.system(size: 11, weight: .medium))
+                Button {
+                    prompt = nil
+                    actions.addServer()
+                } label: { Label("Добавить сервер", systemImage: "plus") }
+                    .buttonStyle(.plain).foregroundStyle(p.blue).disabled(!model.available)
                 Spacer()
-                if let date = model.snapshot?.checkedAt {
-                    Text(date, format: .dateTime.hour().minute().locale(Locale(identifier: "ru_RU"))).font(.system(size: 10, design: .monospaced)).foregroundStyle(p.quiet)
-                        .accessibilityLabel("Последняя проверка: \(date.formatted(date: .omitted, time: .shortened))")
-                }
+                Button("Отмена") { prompt = nil }.keyboardShortcut(.cancelAction)
             }
-        }.foregroundStyle(p.dim)
+        }.padding(20).frame(maxWidth: 402).background(p.panel, in: RoundedRectangle(cornerRadius: 16))
+            .foregroundStyle(p.ink).shadow(color: .black.opacity(0.14), radius: 16, y: 8)
+    }
+}
+
+@MainActor
+private struct AppRouteRow: View {
+    @ObservedObject var model: Session
+    let service: ProxyService
+    let actions: RouteActions
+    let compact: Bool
+    @Environment(\.colorScheme) private var scheme
+    private var p: Palette { Palette(scheme) }
+    private var server: Profile? { model.profiles.active(for: service) }
+    private var state: Health { server == nil ? .idle : model.health(for: service) }
+    private var ready: Bool { state == .connected }
+    private var ms: Int? { ready ? model.snapshot(for: service)?.probe.milliseconds : nil }
+    private var caption: String {
+        if server == nil { return "Не настроено" }
+        if compact && ready, let name = server?.name { return name + (ms.map { " · \($0) мс" } ?? "") }
+        if let issue = model.issue(for: service) {
+            switch issue {
+            case .unverified, .mismatch: return issue.title
+            default: return "Нет связи"
+            }
+        }
+        return state.title
     }
 
-    private var onboarding: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Настройте первый VPS", systemImage: "point.3.connected.trianglepath.dotted")
-                .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            Text("Подключите VPS, которым управляете. RelayDesk настроит HTTP-прокси через SSH и проверит исходящий IP.")
-                .font(.system(size: 13)).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
-            Button(action: addServer) { Label("Добавить сервер", systemImage: "plus") }.buttonStyle(ActionStyle(highlighted: true))
-        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).surface(p)
-    }
-
-    private func message(_ text: String, color: Color, symbol: String) -> some View {
-        Label(text, systemImage: symbol).font(.system(size: 11)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
-    }
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Button { model.refresh() } label: { Label("Обновить", systemImage: "arrow.clockwise") }
-                .disabled(model.refreshing || model.activity != nil || model.blocked || model.suspended)
-                .help("Проверить текущее подключение")
-            Button { model.reconnect() } label: {
-                Label(model.suspended ? "Включить прокси" : "Перезапуск", systemImage: model.suspended ? "power" : "bolt.horizontal")
+    var body: some View {
+        HStack(spacing: compact ? 8 : 13) {
+            Button { actions.navigate(.route(service)) } label: {
+                HStack(spacing: 11) {
+                    ServiceIcon(service: service, size: compact ? 34 : 39)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(service.title).font(.system(size: compact ? 14 : 15, weight: .semibold))
+                        HStack(spacing: 5) {
+                            Circle().fill(ready ? Color(hex: 0x12AC79) : p.tone(state)).frame(width: 6, height: 6)
+                            Text(caption).font(.system(size: 12)).foregroundStyle(ready && compact ? p.dim : p.tone(state))
+                        }
+                    }.lineLimit(1)
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .frame(minWidth: compact ? 100 : 154, maxWidth: compact ? .infinity : 210, alignment: .leading)
+            if !compact {
+                ServerPicker(model: model, service: service, actions: actions) {
+                    HStack(spacing: 6) {
+                        ServerFlag(server: server)
+                        Text(server?.name ?? "Выбрать").lineLimit(1).font(.system(size: 13, weight: .medium))
+                        Image(systemName: "chevron.down").font(.system(size: 10)).foregroundStyle(p.quiet)
+                        Spacer(minLength: 0)
+                    }.foregroundStyle(p.ink)
+                }.frame(minWidth: 133, maxWidth: 200, alignment: .leading).help(server?.name ?? "Выбрать сервер")
+                HStack(spacing: 9) {
+                    if let ms {
+                        let samples = model.history.latency[service] ?? []
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 9) {
+                                if samples.count > 1 { ResponseGraph(samples: samples) }
+                                Text("\(ms) мс")
+                            }.fixedSize()
+                            Text("\(ms) мс")
+                        }
+                    } else { Text("—") }
+                    Spacer(minLength: 0)
+                }.font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundStyle(p.dim)
+                    .frame(minWidth: 60, maxWidth: 170)
             }
-            .disabled((model.profiles.active == nil && model.profiles.gemini == nil && model.profiles.bb == nil && !model.suspended) || model.activity != nil || model.blocked)
-            Spacer()
-            Button(action: showSettings) { Label("Настройки", systemImage: "gearshape") }
-        }.buttonStyle(ActionStyle())
+            Button {
+                if ready { model.open(service) }
+                else if model.suspended { model.setPower(true) }
+                else { actions.navigate(.route(service)) }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(ready ? "Открыть" : model.suspended ? "Включить" : server == nil ? "Настроить" : "Подробнее")
+                    if ready { Image(systemName: "arrow.up.right").font(.system(size: 12)) }
+                }.frame(minWidth: 78).foregroundStyle(p.blue)
+            }.buttonStyle(ActionStyle()).disabled(model.activity != nil || model.blocked)
+            Button { actions.navigate(.route(service)) } label: {
+                Image(systemName: "chevron.right").foregroundStyle(p.quiet).frame(width: 18, height: 30).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("Маршрут \(service.title)")
+        }
+        .padding(.horizontal, compact ? 2 : 18).padding(.vertical, compact ? 13 : model.protectionNotice == nil ? 15 : 12)
+        .background(model.issue(for: service) == nil ? .clear : p.amber.opacity(0.055))
     }
 }

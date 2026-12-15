@@ -2,6 +2,7 @@ import AppKit
 
 @MainActor
 final class StatusPanel: NSPanel {
+    static let didDismiss = Notification.Name("RelayDesk.StatusPanel.didDismiss")
     private weak var statusButton: NSStatusBarButton?
     private var localEvents: Any?
     private var globalClicks: Any?
@@ -88,6 +89,7 @@ final class StatusPanel: NSPanel {
         if let localEvents { NSEvent.removeMonitor(localEvents); self.localEvents = nil }
         if let globalClicks { NSEvent.removeMonitor(globalClicks); self.globalClicks = nil }
         if let spaceChange { NSWorkspace.shared.notificationCenter.removeObserver(spaceChange); self.spaceChange = nil }
+        if isVisible { NotificationCenter.default.post(name: Self.didDismiss, object: self) }
         orderOut(nil)
     }
 

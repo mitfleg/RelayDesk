@@ -62,7 +62,7 @@ struct SetupView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Для чего использовать этот сервер").font(.system(size: 12, weight: .medium))
                 HStack(spacing: 10) {
-                    ForEach(ProxyService.allCases) { service in
+                    ForEach(ProxyService.displayOrder) { service in
                         ServiceToggleCard(service: service, selected: model.services.contains(service)) {
                             if model.services.contains(service) {
                                 model.services.remove(service)

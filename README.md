@@ -46,6 +46,8 @@
 
 ## Скриншоты
 
+<img src="docs/images/overview-light.png" alt="Обзор маршрутов Antigravity, Claude и BB в RelayDesk" width="900">
+
 <table>
   <tr>
     <td align="center"><img src="docs/images/dashboard-dark.png" alt="Панель в строке меню" width="260"><br><sub>Панель в строке меню</sub></td>
@@ -89,7 +91,7 @@ flowchart LR
 ### Готовая сборка
 
 1. Скачайте `RelayDesk-…-macOS-universal.zip` со страницы [последнего релиза](https://github.com/mitfleg/RelayDesk/releases/latest).
-2. Распакуйте архив и перенесите **RelayDesk.app**, **Antigravity via RelayDesk.app** и **BB via RelayDesk.app** в одну папку «Программы».
+2. Распакуйте архив и перенесите **RelayDesk.app**, **Claude via RelayDesk.app**, **Antigravity via RelayDesk.app** и **BB via RelayDesk.app** в одну папку «Программы».
 3. Откройте приложение.
 
 > [!NOTE]
@@ -103,7 +105,7 @@ cd RelayDesk
 ./install.command
 ```
 
-Скрипт соберёт все три приложения под ваш Mac и установит их в `~/Applications`. Для сборки нужны Xcode Command Line Tools и Rust (`cargo`). Подробнее — в [docs/development.md](docs/development.md).
+Скрипт соберёт все четыре приложения под ваш Mac и установит их в `~/Applications`. Для сборки нужны Xcode Command Line Tools и Rust (`cargo`). Подробнее — в [docs/development.md](docs/development.md).
 
 ## Antigravity и BB
 
@@ -111,15 +113,15 @@ cd RelayDesk
 
 Для запуска настольных **Antigravity** и **BB** через прокси используйте **Antigravity via RelayDesk.app** и **BB via RelayDesk.app** (или кнопки **«Открыть»** в панели RelayDesk), предварительно закрыв обычные окна этих приложений. Лаунчеры проверяют исходящий IP на старте и передают параметры прокси (с исключением `localhost` / `127.0.0.1`) только процессу приложения, не изменяя его файлы.
 
-Для отдельного CLI-провайдера `agy acp` в BB можно указать `command` как путь к `RelayDesk.app/Contents/Resources/agy-relaydesk` (кнопка копирования есть в «Настройки → Antigravity и BB») и `args` как `["acp"]`. Обновление RelayDesk само по себе настройки BB не меняет. Видимость модели в BB не подтверждает успешный запрос: проверьте новый диалог.
+Для отдельного CLI-провайдера `agy acp` в BB можно указать `command` как путь к `RelayDesk.app/Contents/Resources/agy-relaydesk` (кнопка копирования есть в «Настройки» → «Приложения») и `args` как `["acp"]`. Обновление RelayDesk само по себе настройки BB не меняет. Видимость модели в BB не подтверждает успешный запрос: проверьте новый диалог.
 
 ## Быстрый старт
 
 1. Нажмите значок RelayDesk в строке меню → **«Серверы» → «Добавить сервер»**.
 2. Введите адрес VPS, пользователя и пароль или ключ. Сверьте отпечаток сервера с панелью хостинга.
 3. Дождитесь окончания настройки: RelayDesk установит Tinyproxy, создаст отдельный ключ и проверит исходящий IP.
-4. Нажмите **«Подключить»**. Иконка в строке меню станет зелёной.
-5. Откройте **«Настройки» → «Защита Claude»**, установите профиль macOS и нажмите **«Проверить Chrome и Safari»**.
+4. Выберите приложения для сервера. Нажмите **«Развернуть»**, чтобы проверить состояние маршрутов в обзоре.
+5. Откройте **«Защита»**, установите профиль macOS и нажмите **«Проверить Chrome и Safari»**.
 
 Резервный сервер, Claude Code и защищённый запуск описаны в [руководстве](docs/guide.md).
 

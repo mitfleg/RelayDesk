@@ -5,17 +5,17 @@ import RelayCore
 struct Palette {
     let dark: Bool
     init(_ scheme: ColorScheme) { dark = scheme == .dark }
-    var base: Color { dark ? Color(hex: 0x17191D) : Color(hex: 0xF4F5F7) }
-    var panel: Color { dark ? Color(hex: 0x202328) : Color(hex: 0xFFFFFF) }
-    var well: Color { dark ? Color(hex: 0x191C21) : Color(hex: 0xEBEEF3) }
-    var line: Color { dark ? Color(hex: 0x363B44) : Color(hex: 0xD7DDE5) }
-    var ink: Color { dark ? Color(hex: 0xF4F5F7) : Color(hex: 0x171B25) }
-    var dim: Color { dark ? Color(hex: 0xADB7C6) : Color(hex: 0x495569) }
+    var base: Color { dark ? Color(hex: 0x141D2E) : Color(hex: 0xF3F6FC) }
+    var panel: Color { dark ? Color(hex: 0x1A2333) : Color(hex: 0xFFFFFF) }
+    var well: Color { dark ? Color(hex: 0x202D41) : Color(hex: 0xEDF3FD) }
+    var line: Color { dark ? Color(hex: 0x303D51) : Color(hex: 0xDFE6EF) }
+    var ink: Color { dark ? Color(hex: 0xF3F6FC) : Color(hex: 0x192339) }
+    var dim: Color { dark ? Color(hex: 0xADB7C6) : Color(hex: 0x53627B) }
     var quiet: Color { dark ? Color(hex: 0x929EAE) : Color(hex: 0x5A6677) }
-    var blue: Color { dark ? Color(hex: 0xA4BEEC) : Color(hex: 0x244D91) }
-    var green: Color { dark ? Color(hex: 0x80DCB2) : Color(hex: 0x146147) }
+    var blue: Color { dark ? Color(hex: 0x8CBAFF) : Color(hex: 0x245FCE) }
+    var green: Color { dark ? Color(hex: 0x66DBB7) : Color(hex: 0x0C7956) }
     var amber: Color { dark ? Color(hex: 0xF3C281) : Color(hex: 0x8B4A11) }
-    var red: Color { dark ? Color(hex: 0xF49994) : Color(hex: 0xA52D2D) }
+    var red: Color { dark ? Color(hex: 0xF49994) : Color(hex: 0xB33B24) }
     func tone(_ health: Health) -> Color {
         switch health {
         case .connected: return green
@@ -180,37 +180,6 @@ struct StatusDot: View {
     }
 }
 
-struct ServiceBadge: View {
-    let service: ProxyService
-    var active: Bool = true
-    var statusColor: Color?
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = Palette(scheme)
-        let accent = active ? p.serviceTone(service) : p.quiet
-        HStack(spacing: 5) {
-            Image(systemName: service.symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(accent)
-            Text(service.title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(active ? p.ink : p.dim)
-            if let statusColor {
-                StatusDot(color: statusColor, size: 5.5)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(accent.opacity(active ? (scheme == .dark ? 0.16 : 0.11) : 0.06),
-                    in: RoundedRectangle(cornerRadius: 6))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(accent.opacity(active ? 0.4 : 0.18), lineWidth: 1)
-        }
-    }
-}
-
 struct ServiceToggleCard: View {
     let service: ProxyService
     let selected: Bool
@@ -223,9 +192,7 @@ struct ServiceToggleCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Image(systemName: service.symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(selected ? accent : p.quiet)
+                    ServiceIcon(service: service, size: 23)
                     Spacer(minLength: 4)
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 14, weight: .medium))

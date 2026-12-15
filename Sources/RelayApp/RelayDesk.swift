@@ -105,7 +105,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var workspace: NSWindow?
     private var setupWindow: NSWindow?
     private var setup: Setup?
-    private var page = Page.servers
     private var launchPanel: DispatchWorkItem?
     private let startWithSetup: Bool
 
@@ -116,8 +115,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenu()
         let dashboard = NSHostingController(rootView: Dashboard(model: session,
-            showServers: { [weak self] in self?.show(.servers) },
-            showSettings: { [weak self] in self?.show(.settings) },
+            show: { [weak self] in self?.show($0) },
             addServer: { [weak self] in self?.showSetup(nil) },
             dismiss: { [weak self] in self?.panel.dismiss() })
             .clipShape(RoundedRectangle(cornerRadius: 12)))
@@ -233,32 +231,44 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func showSettings() { show(.settings) }
     @objc private func showAbout() { show(.about) }
-    @objc private func powerOff() { session.powerOffAndQuit() }
+    @objc private func powerOff() {
+        guard session.activity == nil else { return }
+        if !session.demo && !session.suspended && !session.assigned.isEmpty {
+            panel.dismiss()
+            let alert = NSAlert()
+            alert.messageText = RelayPrompt.quit.title
+            alert.informativeText = "Все SSH-туннели остановятся. Текущие запросы могут прерваться."
+            alert.addButton(withTitle: "Отмена")
+            alert.addButton(withTitle: RelayPrompt.quit.action)
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        session.powerOffAndQuit()
+    }
     func applicationDidBecomeActive(_ notification: Notification) { session.refreshNotificationAccess() }
 
     private func show(_ selected: Page) {
         launchPanel?.cancel()
         panel.dismiss()
-        page = selected
         if let workspace {
             // Replace the root so a menu command changes the visible screen immediately.
-            workspace.contentViewController = workspaceController()
+            workspace.contentViewController = workspaceController(selected)
             present(workspace)
             return
         }
-        let window = makeWindow(title: "RelayDesk", width: 780, height: 580, controller: workspaceController())
+        let window = makeWindow(title: "RelayDesk", width: 1040, height: 704, controller: workspaceController(selected))
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
+        window.contentMinSize = NSSize(width: 850, height: 540)
+        window.center()
         workspace = window
         present(window)
     }
 
-    private func workspaceController() -> NSHostingController<Workspace> {
-        NSHostingController(rootView: Workspace(model: session,
-            page: Binding(get: { [weak self] in self?.page ?? .servers }, set: { [weak self] value in
-                self?.page = value
-                if let self, let controller = self.workspace?.contentViewController as? NSHostingController<Workspace> {
-                    controller.rootView = self.workspaceController().rootView
-                }
-            }), setup: { [weak self] in self?.showSetup($0) }))
+    private func workspaceController(_ page: Page) -> NSHostingController<Workspace> {
+        NSHostingController(rootView: Workspace(model: session, page: page, setup: { [weak self] in
+            self?.showSetup($0)
+        }))
     }
 
     private func showSetup(_ profile: Profile?) {

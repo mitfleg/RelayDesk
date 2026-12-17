@@ -23,6 +23,7 @@ public struct Paths: Sendable {
     public func plist(_ legacy: Bool) -> URL { home.appendingPathComponent("Library/LaunchAgents/\(label(legacy)).plist") }
     public var keys: URL { root.appendingPathComponent("Keys", isDirectory: true) }
     public var pins: URL { root.appendingPathComponent("HostKeys", isDirectory: true) }
+    public var upstreams: URL { root.appendingPathComponent("Upstreams", isDirectory: true) }
 }
 public struct ProfileStore: Sendable {
     public let paths: Paths

@@ -11,13 +11,14 @@ final class MihomoProcess {
     private var ready = false
     var isRunning: Bool { child.isRunning }
 
-    init(bundle: Bundle, paths: Paths, gatewayPort: UInt16) throws {
+    init(bundle: Bundle, paths: Paths, gatewayPort: UInt16, domains: [String] = ClientRouting.domains) throws {
         let runtime = ClientRouting.runtime(paths)
         publicKey = try ClientRouting.identity(in: paths)
-        try Run.atomic(MihomoRouting.configuration(gatewayPort: gatewayPort), at: runtime.appendingPathComponent("guard.json"))
+        let resolvedDomains = domains.isEmpty ? ClientRouting.domains : domains
+        try Run.atomic(MihomoRouting.configuration(gatewayPort: gatewayPort, domains: resolvedDomains), at: runtime.appendingPathComponent("guard.json"))
         let helper = MihomoRouting.executable(in: bundle).deletingLastPathComponent().appendingPathComponent("client-relay")
         child.executableURL = helper
-        child.arguments = [runtime.path, String(gatewayPort), String(ClientRouting.relayPort), String(ClientRouting.checkPort), token] + ClientRouting.domains
+        child.arguments = [runtime.path, String(gatewayPort), String(ClientRouting.relayPort), String(ClientRouting.checkPort), token] + resolvedDomains
         child.standardInput = lifetime.fileHandleForReading
         let output = Pipe()
         child.standardOutput = output
@@ -39,7 +40,23 @@ final class MihomoProcess {
 
     private func record(_ client: String, _ nonce: String) { checked[client] = nonce }
 
-    func stop() { try? lifetime.fileHandleForWriting.close() }
+    func stop() {
+        try? lifetime.fileHandleForWriting.close()
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.8
+        while child.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        if child.isRunning {
+            child.terminate()
+            let termDeadline = ProcessInfo.processInfo.systemUptime + 0.4
+            while child.isRunning && ProcessInfo.processInfo.systemUptime < termDeadline {
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+        }
+        if child.isRunning {
+            _ = Darwin.kill(child.processIdentifier, SIGKILL)
+        }
+    }
 
     func waitForListener() async -> Bool {
         if ready && child.isRunning { return true }

@@ -142,6 +142,14 @@ final class GuardTests: XCTestCase {
         wait(for: [expired], timeout: 2)
         XCTAssertFalse(curl("http://127.0.0.1:\(port)", sandboxed: true).ok)
     }
+
+    func testSandboxProfileDeniesMachLookupServices() {
+        let profile = GuardEndpoint.sandboxProfile(port: 41234)
+        XCTAssertTrue(profile.contains("com.apple.dnssd.service"))
+        XCTAssertTrue(profile.contains("com.apple.nsurlsessiond"))
+        XCTAssertTrue(profile.contains("com.apple.cfnetwork.cfnetworkagent"))
+        XCTAssertTrue(profile.contains("com.apple.nehelper"))
+    }
 }
 
 private final class Value<T>: @unchecked Sendable {

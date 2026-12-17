@@ -23,7 +23,45 @@ final class ClaudeGuard: ObservableObject {
     let clients: ClientProtection
     @Published private(set) var launchProtection: Bool
     var enabled: Bool { launchProtection || clients.requested }
-    @Published private(set) var status: Status = .off
+    @Published private(set) var status: Status = .off {
+        didSet { if enabled && status != .allowed { onDenied?() } }
+    }
+    var onDenied: (() -> Void)?
+    var strictMonitoring = false
+    @Published private(set) var verifyServices: Bool
+    @Published private(set) var route: RouteTrace?
+    var diagnosticPort: UInt16? { status == .allowed ? gatewayPort : nil }
+    private var routeStart: ContinuousClock.Instant?
+    private var routeIP: String?
+    var watchesPath: Bool { enabled && (strictMonitoring || verifyServices) }
+
+    func setVerification(_ value: Bool) {
+        guard !demo else { return }
+        verifyServices = value
+        UserDefaults.standard.set(value, forKey: "verifyClaudeRoute")
+        onStart?()
+    }
+
+    func needsTrace(for expected: String, at now: ContinuousClock.Instant) -> Bool {
+        guard enabled, verifyServices, gatewayPort != nil else { return false }
+        guard routeIP == expected, route?.verdict == .allowed, let routeStart else { return true }
+        return routeStart.duration(to: now) >= .seconds(15)
+    }
+
+    private func forgetRoute() {
+        route = nil
+        routeStart = nil
+        routeIP = nil
+    }
+
+    func acceptDiagnostic(_ result: RouteTrace) {
+        guard verifyServices, status == .allowed, result.verdict != .allowed else { return }
+        gateway?.revoke()
+        forgetRoute()
+        status = result.verdict == .unknownIP ? .unknownIP : .unverified
+        notifyBlocked()
+    }
+
     private let paths: Paths
     private let demo: Bool
     private var gateway: GuardGateway?
@@ -32,6 +70,13 @@ final class ClaudeGuard: ObservableObject {
     private var gatewayPort: UInt16?
     private var lastNotice: Date?
     private var consecutiveUnverified = 0
+    private var lastDomains: [String] = ClientRouting.domains
+    var domainsProvider: () -> [String] {
+        get { clients.domainsProvider }
+        set {
+            clients.domainsProvider = newValue
+        }
+    }
     var onStart: (() -> Void)?
 
     init(paths: Paths, demo: Bool) {
@@ -39,6 +84,7 @@ final class ClaudeGuard: ObservableObject {
         self.demo = demo
         clients = ClientProtection(paths: paths, demo: demo)
         launchProtection = !demo && UserDefaults.standard.bool(forKey: "claudeGuardEnabled")
+        verifyServices = !demo && UserDefaults.standard.bool(forKey: "verifyClaudeRoute")
         clients.router = { [weak self] in
             guard let self else { throw RelayError("RelayDesk завершает работу.") }
             return try await self.readyRouter()
@@ -82,6 +128,7 @@ final class ClaudeGuard: ObservableObject {
     }
 
     func stop() {
+        forgetRoute()
         clients.stopMonitoring()
         mihomo?.stop()
         mihomo = nil
@@ -97,15 +144,28 @@ final class ClaudeGuard: ObservableObject {
     }
 
     func revoke() {
+        forgetRoute()
         consecutiveUnverified = 0
         gateway?.revoke()
         if status == .allowed { status = .checking }
     }
 
-    func update(with snapshot: Snapshot, profiles: Profiles, collectedSince start: ContinuousClock.Instant, online: Bool) {
+    func update(with snapshot: Snapshot, profiles: Profiles, collectedSince start: ContinuousClock.Instant,
+                online: Bool, trace: RouteTrace? = nil) {
         guard gatewayPort != nil, let gateway else { return }
-        let verdict = online ? GuardVerdict.check(snapshot, profiles: profiles) : .unverified
-        let deadline = start.advanced(by: .seconds(28))
+        var verdict = online ? GuardVerdict.check(snapshot, profiles: profiles) : .unverified
+        var deadline = start.advanced(by: .seconds(28))
+        if verifyServices, verdict == .allowed {
+            if let trace {
+                route = trace
+                routeStart = start
+                routeIP = profiles.active?.egressIP
+            }
+            if let route, let routeStart, routeIP == profiles.active?.egressIP {
+                verdict = route.verdict
+                deadline = min(deadline, routeStart.advanced(by: .seconds(28)))
+            } else { verdict = .unverified }
+        } else { forgetRoute() }
         if verdict == .allowed, deadline > .now {
             consecutiveUnverified = 0
             gateway.allow(until: deadline)
@@ -118,7 +178,7 @@ final class ClaudeGuard: ObservableObject {
             if previous != .unknownIP { notifyBlocked() }
         } else {
             let tunnelHealthy = online && snapshot.agentRunning && snapshot.listener
-            if tunnelHealthy && status == .allowed && consecutiveUnverified == 0 {
+            if !watchesPath && tunnelHealthy && status == .allowed && consecutiveUnverified == 0 {
                 consecutiveUnverified += 1
                 return
             }
@@ -138,7 +198,15 @@ final class ClaudeGuard: ObservableObject {
 
     func browserProxy() async throws -> String {
         _ = try await readyRouter()
+        if status == .allowed, let gatewayPort {
+            return "http://127.0.0.1:\(gatewayPort)"
+        }
         return MihomoRouting.proxy
+    }
+
+    func reloadRouterIfNeeded() async {
+        guard enabled, mihomo?.isRunning == true else { return }
+        _ = try? await readyRouter()
     }
 
     func desktopProxy() async throws -> String {
@@ -150,8 +218,14 @@ final class ClaudeGuard: ObservableObject {
         guard enabled, let gatewayPort, let id = runID else {
             throw RelayError("Подождите запуска защищённого шлюза Claude.")
         }
+        let desiredDomains = domainsProvider()
+        if mihomo?.isRunning == true && desiredDomains != lastDomains {
+            mihomo?.stop()
+            mihomo = nil
+        }
         if mihomo?.isRunning != true {
-            mihomo = try MihomoProcess(bundle: .main, paths: paths, gatewayPort: gatewayPort)
+            lastDomains = desiredDomains
+            mihomo = try MihomoProcess(bundle: .main, paths: paths, gatewayPort: gatewayPort, domains: desiredDomains)
         }
         guard let service = mihomo else { throw RelayError("Служба маршрутизации недоступна.") }
         guard await service.waitForListener(), service.isRunning, runID == id, mihomo === service else {
@@ -180,6 +254,7 @@ final class ClaudeGuard: ObservableObject {
         case .blocked:
             notifyBlocked()
         case .expired:
+            forgetRoute()
             if status == .allowed { status = .unverified }
             notifyBlocked()
         }

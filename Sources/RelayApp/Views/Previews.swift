@@ -9,36 +9,87 @@ enum Previews {
         let session = Session(demo: true)
         for scheme: ColorScheme in [.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            let view = Dashboard(model: session, show: { _ in }, addServer: {}, dismiss: {})
+            let view = Dashboard(model: session, show: { _ in }, addServer: { _ in }, dismiss: {})
                 .frame(width: 452, height: 576)
             try export(view.environment(\.colorScheme, scheme), to: directory.appendingPathComponent("dashboard-\(name).png"))
-            try export(Workspace(model: session, page: .overview, setup: { _ in })
+            try export(Workspace(model: session, page: .overview, setup: { _, _ in })
                 .frame(width: 1040, height: 730).environment(\.colorScheme, scheme),
                 to: directory.appendingPathComponent("overview-\(name).png"))
         }
-        try export(Workspace(model: session, page: .overview, setup: { _ in })
+        try export(Workspace(model: session, page: .overview, setup: { _, _ in })
             .frame(width: 850, height: 540).environment(\.colorScheme, .light),
             to: directory.appendingPathComponent("overview-small.png"))
-        try export(Workspace(model: session, page: .overview, setup: { _ in })
+        try export(Workspace(model: session, page: .overview, setup: { _, _ in })
             .modifier(ConfirmAction(model: session, prompt: .constant(.choose(.antigravity, false)),
-                                    actions: RouteActions(navigate: { _ in }, addServer: {}, confirm: { _ in })))
+                                    actions: RouteActions(navigate: { _ in }, addServer: { _ in }, confirm: { _ in })))
             .frame(width: 1040, height: 730).environment(\.colorScheme, .light),
             to: directory.appendingPathComponent("select-server.png"))
-        try export(Workspace(model: session, page: .servers, setup: { _ in })
+        try export(Workspace(model: session, page: .servers, setup: { _, _ in })
             .frame(width: 1040, height: 730).environment(\.colorScheme, .dark),
             to: directory.appendingPathComponent("servers-dark.png"))
-        try export(Workspace(model: session, page: .settings, setup: { _ in })
+        try export(Workspace(model: session, page: .settings, setup: { _, _ in })
             .frame(width: 1040, height: 730).environment(\.colorScheme, .dark),
             to: directory.appendingPathComponent("settings-dark.png"))
+        try export(Workspace(model: session, page: .protection(.rules), setup: { _, _ in })
+            .frame(width: 900, height: 795).environment(\.colorScheme, .dark),
+            to: directory.appendingPathComponent("protection-dark.png"))
         try export(SetupView(model: Setup(session: session), close: {})
-            .frame(width: 610, height: 650).environment(\.colorScheme, .light),
+            .frame(width: 630, height: 690).environment(\.colorScheme, .light),
             to: directory.appendingPathComponent("setup-light.png"))
+        let vlessSetup = Setup(session: session)
+        vlessSetup.selectMode(.external)
+        vlessSetup.upstreamURI = "vless://00000000-0000-4000-8000-000000000001@relay.example.org:443?encryption=none&type=xhttp&path=%2Fv1%2Fhealth&mode=stream-one&security=reality&sni=edge.example.org&fp=firefox&pbk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&sid=0123456789abcdef#Test"
+        vlessSetup.applyUpstreamURI()
+        try export(SetupView(model: vlessSetup, close: {})
+            .frame(width: 630, height: 760).environment(\.colorScheme, .dark),
+            to: directory.appendingPathComponent("setup-vless-dark.png"))
+        if let interface = UpstreamRunner.availableInterfaces().first {
+            vlessSetup.upstreamURI = "vless://00000000-0000-4000-8000-000000000002@relay.example.org:10443?type=tcp&security=reality&flow=xtls-rprx-vision&sni=edge.example.org&fp=firefox&pbk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&sid=0123456789abcdef#NL"
+            vlessSetup.name = "Нидерланды"
+            vlessSetup.applyUpstreamURI()
+            vlessSetup.directInterface = interface
+            try export(SetupView(model: vlessSetup, close: {})
+                .frame(width: 590, height: 810).environment(\.colorScheme, .light),
+                to: directory.appendingPathComponent("setup-vless-direct.png"))
+        }
+        for section in ProtectionSection.allCases where section != .rules {
+            try export(Workspace(model: session, page: .protection(section), setup: { _, _ in })
+                .frame(width: 860, height: 620).environment(\.colorScheme, .light),
+                to: directory.appendingPathComponent("protection-\(section)-light.png"))
+        }
+        try export(Workspace(model: session, page: .route(.claude), setup: { _, _ in })
+            .frame(width: 1060, height: 720).environment(\.colorScheme, .dark),
+            to: directory.appendingPathComponent("route-dark.png"))
+        let many = Session(demo: true)
+        many.screenShareMode = true
+        many.profiles.servers.append(Profile(id: "example", name: "Дополнительный сервер · Амстердам",
+                                             host: "server.example.org", username: "relay", services: [.antigravity]))
+        try export(Workspace(model: many, page: .servers, setup: { _, _ in })
+            .frame(width: 860, height: 680).environment(\.colorScheme, .light),
+            to: directory.appendingPathComponent("servers-private.png"))
+        let fresh = Session(demo: true)
+        fresh.profiles = Profiles()
+        fresh.snapshot = nil
+        fresh.geminiSnapshot = nil
+        fresh.bbSnapshot = nil
+        try export(Dashboard(model: fresh, show: { _ in }, addServer: { _ in }, dismiss: {})
+            .frame(width: 452, height: 576).environment(\.colorScheme, .dark),
+            to: directory.appendingPathComponent("dashboard-onboarding.png"))
+        try export(Workspace(model: fresh, page: .overview, setup: { _, _ in })
+            .frame(width: 860, height: 550).environment(\.colorScheme, .light),
+            to: directory.appendingPathComponent("onboarding-light.png"))
+        try export(Workspace(model: session, page: .overview, setup: { _, _ in })
+            .frame(width: 1380, height: 880).environment(\.colorScheme, .dark),
+            to: directory.appendingPathComponent("overview-wide.png"))
         session.geminiSnapshot?.listener = false
         session.geminiSnapshot?.probe = Probe(proxyResponded: false, ip: nil, milliseconds: nil)
         session.geminiSnapshot?.health = .reconnecting
+        try export(Dashboard(model: session, show: { _ in }, addServer: { _ in }, dismiss: {})
+            .frame(width: 452, height: 576).environment(\.colorScheme, .dark),
+            to: directory.appendingPathComponent("dashboard-recovery.png"))
         for (page, file) in [(Page.route(.antigravity), "route"), (.overview, "recovery"),
-                             (.journal(nil), "journal"), (.protection, "protection")] {
-            try export(Workspace(model: session, page: page, setup: { _ in })
+                             (.journal(nil), "journal"), (.protection(.rules), "protection")] {
+            try export(Workspace(model: session, page: page, setup: { _, _ in })
                 .frame(width: 1040, height: 730).environment(\.colorScheme, .light),
                 to: directory.appendingPathComponent("\(file)-light.png"))
         }

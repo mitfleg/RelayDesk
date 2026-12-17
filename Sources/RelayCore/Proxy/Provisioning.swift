@@ -73,9 +73,17 @@ public struct Provisioner: Sendable {
         return (completed, probe)
     }
 
-    public func test(_ profile: Profile) throws -> Probe { try ssh.candidate(profile) }
+    public func test(_ profile: Profile) throws -> Probe {
+        if profile.isExternalProxy {
+            return try UpstreamRunner.test(profile, paths: paths)
+        }
+        return try ssh.candidate(profile)
+    }
     public func detectLocale(_ profile: Profile) throws -> (probe: Probe, locale: ServerLocale?) {
-        try ssh.candidateWithLocale(profile)
+        if profile.isExternalProxy {
+            return try UpstreamRunner.test(profile, paths: paths, secretOverride: nil)
+        }
+        return try ssh.candidateWithLocale(profile)
     }
 
     private func forwardingKey(_ profile: Profile) throws -> URL {

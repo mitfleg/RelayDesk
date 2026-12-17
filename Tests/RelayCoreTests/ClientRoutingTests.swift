@@ -27,6 +27,7 @@ final class ClientRoutingTests: XCTestCase {
         let hops = try XCTUnwrap(relay["Relays"] as? [[String: Any]])
         XCTAssertEqual(hops.first?["RawPublicKeys"] as? [Data], [key])
         XCTAssertEqual(try payload(ClientRouting.desktop)["egressProxyUrl"] as? String, ClientRouting.desktopURL)
+        XCTAssertEqual(try payload(ClientRouting.chrome)["WebRtcIPHandling"] as? String, "disable_non_proxied_udp")
         let pac = try XCTUnwrap(try payload(ClientRouting.chrome)["ProxySettings"] as? NSDictionary)
         XCTAssertTrue(pac.isEqual(to: ClientRouting.chromeSettings))
         XCTAssertEqual(pac["ProxyPacMandatory"] as? Bool, true)
@@ -51,6 +52,7 @@ final class ClientRoutingTests: XCTestCase {
     func testRouterPinsDesktopAndProtectsBrowserChallenge() throws {
         let data = try MihomoRouting.configuration(gatewayPort: 54321)
         let config = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(config["ipv6"] as? Bool, false)
         let listeners = try XCTUnwrap(config["listeners"] as? [[String: Any]])
         XCTAssertEqual(listeners.first?["proxy"] as? String, "relaydesk")
         XCTAssertEqual(listeners.first?["listen"] as? String, "127.0.0.1")

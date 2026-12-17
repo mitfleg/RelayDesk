@@ -50,8 +50,17 @@ final class ClientProtection: ObservableObject {
     private let name = "clientProtectionRequested"
     private let localCodePreference = "clientProtectionIncludeLocalCode"
     var router: (() async throws -> any BrowserRouteService)?
+    var domainsProvider: () -> [String] = { ClientRouting.domains }
     var browserWorkspace = BrowserWorkspace.system
-    var profileApplied = ClientRouting.applied(publicKey:)
+    private var customProfileApplied: ((Data) -> Bool)?
+    var profileApplied: (Data) -> Bool {
+        get {
+            if let customProfileApplied { return customProfileApplied }
+            let domains = domainsProvider()
+            return { key in ClientRouting.applied(publicKey: key, domains: domains) }
+        }
+        set { customProfileApplied = newValue }
+    }
     var requirementsChanged: (() -> Void)?
 
     init(paths: Paths, demo: Bool, defaults: UserDefaults = .standard, openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
@@ -154,8 +163,9 @@ final class ClientProtection: ObservableObject {
                 }
                 shell = executable
             }
+            let domains = domainsProvider()
             let previous = try? Data(contentsOf: profileURL)
-            try presentProfile(ClientRouting.profile(publicKey: publicKey, shellExecutable: shell, replacing: previous))
+            try presentProfile(ClientRouting.profile(publicKey: publicKey, shellExecutable: shell, replacing: previous, domains: domains))
         } catch {
             installerError = error.localizedDescription
         }
@@ -229,7 +239,7 @@ final class ClientProtection: ObservableObject {
             }
             routingState = .ready
             offerProfile(publicKey: service.publicKey)
-            let scope = ClientRouting.verificationScope(publicKey: service.publicKey)
+            let scope = ClientRouting.verificationScope(publicKey: service.publicKey, domains: domainsProvider())
             loadConfirmations(for: scope)
             collectChecks(service: service, scope: scope)
             if confirmations?.dates["desktop"] == nil {
@@ -258,7 +268,7 @@ final class ClientProtection: ObservableObject {
             guard requested, installed, let service = try await router?(), requested, installed else {
                 throw RelayError("Для проверки установите профиль защиты и дождитесь запуска шлюза.")
             }
-            let scope = ClientRouting.verificationScope(publicKey: service.publicKey)
+            let scope = ClientRouting.verificationScope(publicKey: service.publicKey, domains: domainsProvider())
             let start = Date()
             await checkBrowsers(service: service, force: true)
             while true {

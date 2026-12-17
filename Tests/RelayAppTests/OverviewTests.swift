@@ -3,6 +3,84 @@ import RelayCore
 @testable import RelayApp
 
 final class OverviewTests: XCTestCase {
+    @MainActor func testImportedServerCannotChooseAPhysicalNetwork() throws {
+        let form = Setup(session: Session(demo: true))
+        form.upstreamURI = "vless://00000000-0000-4000-8000-000000000003@one.example.org:10443?type=tcp&flow=xtls-rprx-vision&interface-name=en0#Test"
+        form.applyUpstreamURI()
+        XCTAssertNil(form.directInterface)
+        XCTAssertEqual(form.port, "10443")
+        form.directInterface = "en0"
+        form.applyUpstreamURI()
+        XCTAssertEqual(form.directInterface, "en0")
+        form.upstreamURI = form.upstreamURI.replacingOccurrences(of: "one.example.org", with: "two.example.org")
+        form.applyUpstreamURI()
+        XCTAssertNil(form.directInterface)
+        XCTAssertEqual(form.upstreamFlow, "xtls-rprx-vision")
+    }
+
+    @MainActor func testClosingDemoPreservesRunningInstanceEndpoint() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("relaydesk-preview-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = Paths(home: root, root: root)
+        let endpoint = IsolationManager.endpointFile(in: paths)
+        let original = Data("running".utf8)
+        try original.write(to: endpoint)
+        let model = Session(paths: paths, demo: true)
+        model.start()
+        model.stop()
+        XCTAssertEqual(try Data(contentsOf: endpoint), original)
+    }
+
+    @MainActor func testDemoCannotProbeOrSaveAnEditedServer() throws {
+        let model = Session(demo: true)
+        let server = try XCTUnwrap(model.profiles.servers.first)
+        let form = Setup(session: model, profile: server)
+        form.egress = "192.0.2.15"
+        form.submit()
+        XCTAssertTrue(form.fieldErrors.isEmpty)
+        XCTAssertTrue(form.failure?.contains("демоверсии") == true)
+        XCTAssertNil(model.activity)
+        XCTAssertFalse(form.waiting)
+        XCTAssertEqual(model.profiles.servers.first, server)
+    }
+
+    @MainActor func testServerSearchUsesOnlyNameAndRegion() {
+        let options = Session(demo: true).profiles.servers
+        XCTAssertEqual(ServerSearch.matches(options, query: " фРанК ").map(\.name), ["Франкфурт"])
+        XCTAssertEqual(ServerSearch.matches(options, query: "Europe/Berlin").map(\.name), ["Франкфурт"])
+        XCTAssertEqual(ServerSearch.matches(options, query: "  "), options)
+        XCTAssertTrue(ServerSearch.matches(options, query: "203.0.113").isEmpty)
+        XCTAssertTrue(ServerSearch.matches(options, query: "admin").isEmpty)
+    }
+
+    @MainActor func testSwitchingSetupModesKeepsEndpointsSeparate() {
+        let form = Setup(session: Session(demo: true))
+        form.host = "ssh.example.org"
+        form.port = "2222"
+        form.selectMode(.external)
+        XCTAssertEqual(form.port, "443")
+        XCTAssertTrue(form.host.isEmpty)
+        XCTAssertTrue(form.user.isEmpty)
+        form.host = "proxy.example.org"
+        form.port = "8443"
+        form.user = "relay"
+        form.selectMode(.ssh)
+        XCTAssertEqual([form.host, form.port, form.user], ["ssh.example.org", "2222", "root"])
+        form.selectMode(.external)
+        XCTAssertEqual([form.host, form.port, form.user], ["proxy.example.org", "8443", "relay"])
+    }
+
+    @MainActor func testSetupUsesSelectedRouteOnlyForNewServers() throws {
+        let model = Session(demo: true)
+        XCTAssertEqual(Setup(session: model).services, [.claude])
+        for service in ProxyService.displayOrder {
+            XCTAssertEqual(Setup(session: model, service: service).services, [service])
+        }
+        let existing = try XCTUnwrap(model.profiles.active)
+        XCTAssertEqual(Setup(session: model, profile: existing, service: .bb).services, existing.services)
+    }
+
     @MainActor func testDemoIncludesMeasurementsForEveryRoute() {
         let session = Session(demo: true)
         for service in ProxyService.allCases {

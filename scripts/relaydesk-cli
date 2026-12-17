@@ -1,0 +1,38 @@
+#!/bin/zsh
+set -euo pipefail
+
+app_bin="${0:A:h:h}/MacOS/RelayDesk"
+if [[ ! -x "$app_bin" ]]; then
+    app_bin="/Applications/RelayDesk.app/Contents/MacOS/RelayDesk"
+fi
+if [[ ! -x "$app_bin" ]]; then
+    app_bin="$HOME/Applications/RelayDesk.app/Contents/MacOS/RelayDesk"
+fi
+if [[ ! -x "$app_bin" ]]; then
+    print -u2 "RelayDesk.app не найден. Запустите скрипт из установленного RelayDesk.app."
+    exit 69
+fi
+
+subcommand="${1:-status}"
+if (( $# > 0 )); then shift; fi
+
+case "$subcommand" in
+    run)
+        exec "$app_bin" --run "$@"
+        ;;
+    status)
+        exec "$app_bin" --status "$@"
+        ;;
+    -h|--help|help)
+        cat <<'EOF'
+Использование:
+  relaydesk run [--service claude|antigravity|bb] [--no-sandbox] [--quiet] -- <команда> [аргументы...]
+  relaydesk status [--json] [--redact]
+EOF
+        exit 0
+        ;;
+    *)
+        print -u2 "Неизвестная команда: $subcommand (доступны: run, status)"
+        exit 2
+        ;;
+esac

@@ -70,6 +70,7 @@ final class ServerEnvironmentTests: XCTestCase {
                                                        profiles: profiles, includeLocalhostBypass: false)
         XCTAssertEqual(claudeEnv["HTTPS_PROXY"], Ports.proxy)
         XCTAssertEqual(claudeEnv["NO_PROXY"], "")
+        XCTAssertEqual(claudeEnv["NODE_USE_ENV_PROXY"], "1")
         XCTAssertEqual(claudeEnv["TZ"], "America/New_York")
         XCTAssertEqual(claudeEnv["LANG"], "en_US.UTF-8")
         XCTAssertEqual(claudeEnv["LC_ALL"], "en_US.UTF-8")

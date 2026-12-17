@@ -25,7 +25,7 @@ enum ProtectionNotice: Equatable {
 
     var title: String {
         switch self {
-        case .off: return "Защита Claude выключена"
+        case .off: return "Профиль защиты Claude выключен"
         case .needsProfile: return "Профиль защиты Claude не применён"
         case .checking: return "Проверяем защиту Claude"
         case .unavailable: return "Шлюз защиты Claude недоступен"
@@ -60,6 +60,33 @@ final class Session: ObservableObject {
     let power: ProxyPower
     let provisioner: Provisioner
     let claudeGuard: ClaudeGuard
+    let applicationProtection: ApplicationProtection
+    let isolationManager: IsolationManager
+    lazy var extensionServer: LocalExtensionServer = LocalExtensionServer(demo: demo) { [weak self] in
+        guard let self else {
+            return .init(version: "2.5.0", guardEnabled: false, claudeAllowed: false, routes: [:], protectedDomains: ClientRouting.domains)
+        }
+        let claudeRuleBlocked = self.applicationProtection.rules.contains { rule in
+            rule.enabled && rule.service == .claude && self.applicationProtection.states[rule.id] != .allowed
+        }
+        let guardOn = self.claudeGuard.enabled || self.applicationProtection.monitors(.claude)
+        let claudeOK: Bool
+        if self.claudeGuard.enabled {
+            claudeOK = self.claudeGuard.status == .allowed && !claudeRuleBlocked
+        } else {
+            claudeOK = self.health(for: .claude) == .connected && !claudeRuleBlocked
+        }
+        let routeStates: [String: Bool] = [
+            "claude": self.health(for: .claude) == .connected,
+            "antigravity": self.health(for: .antigravity) == .connected,
+            "bb": self.health(for: .bb) == .connected,
+        ]
+        return .init(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.5.0",
+                     guardEnabled: guardOn,
+                     claudeAllowed: claudeOK,
+                     routes: routeStates,
+                     protectedDomains: self.profiles.privacy.protectedDomains)
+    }
     let demo: Bool
     @Published var profiles = Profiles()
     @Published var snapshot: Snapshot?
@@ -76,6 +103,22 @@ final class Session: ObservableObject {
     @Published var checks: [String: String] = [:]
     @Published var theme: Theme = .system
     @Published var notify = false
+    @Published var screenShareMode: Bool = false {
+        didSet {
+            if !demo { UserDefaults.standard.set(screenShareMode, forKey: "screenShareMode") }
+        }
+    }
+    @Published var autoBackupEnabled: Bool = false {
+        didSet {
+            if !demo { UserDefaults.standard.set(autoBackupEnabled, forKey: "autoBackupEnabled") }
+        }
+    }
+    @Published var backupIncludeConversations: Bool = false {
+        didSet {
+            if !demo { UserDefaults.standard.set(backupIncludeConversations, forKey: "backupIncludeConversations") }
+        }
+    }
+    @Published private(set) var lastBackupSummary: BackupSummary?
     @Published private(set) var notificationAccess: UNAuthorizationStatus?
     @Published private(set) var suspended = false
     @Published var loginStatus = false
@@ -99,9 +142,10 @@ final class Session: ObservableObject {
     private var geminiRecovery = TunnelRecoveryPolicy()
     private var bbRecovery = TunnelRecoveryPolicy()
     private var timer: Timer?
+    private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var localeDetectionsInFlight: Set<String> = []
-    private var localeDetectionAttempted: Set<String> = []
+    private var localeRetryAfter: [String: ContinuousClock.Instant] = [:]
     var styleChanged: (() -> Void)?
     var statusChanged: (() -> Void)?
 
@@ -110,6 +154,12 @@ final class Session: ObservableObject {
         store = ProfileStore(paths); tunnel = TunnelController(store: store); provisioner = Provisioner(paths)
         power = ProxyPower(paths: paths)
         claudeGuard = ClaudeGuard(paths: paths, demo: demo)
+        applicationProtection = ApplicationProtection(demo: demo)
+        isolationManager = IsolationManager(paths: paths, demo: demo)
+        claudeGuard.strictMonitoring = applicationProtection.monitors(.claude)
+        claudeGuard.domainsProvider = { [weak self] in
+            self?.profiles.privacy.protectedDomains ?? ClientRouting.domains
+        }
         if demo {
             let a = Profile(id: "sample-a", name: "Франкфурт", host: "203.0.113.42", username: "admin",
                             egressIP: "203.0.113.42", services: [.claude, .antigravity],
@@ -145,9 +195,20 @@ final class Session: ObservableObject {
         } else {
             theme = Theme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .dark
             notify = UserDefaults.standard.bool(forKey: "notify")
+            screenShareMode = UserDefaults.standard.bool(forKey: "screenShareMode")
+            autoBackupEnabled = UserDefaults.standard.bool(forKey: "autoBackupEnabled")
+            backupIncludeConversations = UserDefaults.standard.bool(forKey: "backupIncludeConversations")
             loginStatus = SMAppService.mainApp.status == .enabled
             suspended = power.isSuspended
         }
+        applicationProtection.changed = { [weak self] in
+            guard let self, self.started else { return }
+            self.claudeGuard.strictMonitoring = self.applicationProtection.monitors(.claude)
+            self.scheduleMonitoring()
+            self.statusChanged?()
+            self.refresh()
+        }
+        claudeGuard.onDenied = { [weak self] in self?.applicationProtection.invalidate([.claude]) }
         claudeGuard.clients.requirementsChanged = { [weak self] in
             guard let self, self.started else { return }
             if self.claudeGuard.enabled { self.claudeGuard.startIfEnabled() } else { self.claudeGuard.stop() }
@@ -175,17 +236,17 @@ final class Session: ObservableObject {
     }
 
     var health: Health {
-        if changing.contains(.antigravity) { return .reconnecting }
+        if changing.contains(.claude) { return .reconnecting }
         if suspended { return .paused }
         return snapshot?.health ?? (blocked ? .degraded : .checking)
     }
     var geminiHealth: Health {
-        if changing.contains(.bb) { return .reconnecting }
+        if changing.contains(.antigravity) { return .reconnecting }
         if suspended { return .paused }
         return geminiSnapshot?.health ?? .checking
     }
     var bbHealth: Health {
-        if reconnecting { return .reconnecting }
+        if changing.contains(.bb) { return .reconnecting }
         if suspended { return .paused }
         return bbSnapshot?.health ?? .checking
     }
@@ -204,7 +265,7 @@ final class Session: ObservableObject {
         }
     }
     var overallHealth: Health {
-        if reconnecting { return .reconnecting }
+        if !changing.isEmpty { return .reconnecting }
         if suspended { return .paused }
         if blocked { return .degraded }
         var activeStates: [Health] = []
@@ -247,28 +308,52 @@ final class Session: ObservableObject {
                             guard let self else { return }
                             if self.networkAvailable != available {
                                 self.resetNetworkChecks()
+                                self.isolationManager.invalidate()
                                 // Discard any monitor result started while the network was offline.
                                 if available { self.routeEpoch += 1 }
                             }
                             self.networkAvailable = available
                             RelayLog.lifecycle.notice("Network path updated; online=\(available)")
-                            if !available {
+                            if !available || self.applicationProtection.enabled {
+                                self.applicationProtection.invalidate()
+                                self.isolationManager.invalidate()
+                                self.routeEpoch += 1
+                            }
+                            if !available || self.claudeGuard.watchesPath {
                                 self.invalidateGuardRoute()
                             }
                             self.refresh()
                         }
                     }
                     network.start(queue: DispatchQueue(label: "app.relaydesk.network"))
+                    sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+                        object: nil, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            self.routeEpoch += 1
+                            self.resetNetworkChecks()
+                            self.invalidateGuardRoute()
+                            self.applicationProtection.prepareForSleep()
+                            self.isolationManager.invalidate()
+                            RelayLog.lifecycle.notice("Mac entering sleep; protection gateways revoked and processes paused")
+                        }
+                    }
                     wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                         object: nil, queue: .main) { [weak self] _ in
-                        Task { @MainActor in
+                        MainActor.assumeIsolated {
                             self?.resetNetworkChecks()
+                            self?.applicationProtection.invalidate()
+                            self?.isolationManager.invalidate()
                             self?.invalidateGuardRoute()
                             self?.refresh()
                         }
                     }
                     scheduleMonitoring()
+                    applicationProtection.start()
+                    isolationManager.start()
                     claudeGuard.startIfEnabled()
+                    extensionServer.start()
+                    runAutoBackupIfDue()
                 }
             } catch { self.error = error.localizedDescription; blocked = true }
             activity = nil
@@ -288,7 +373,7 @@ final class Session: ObservableObject {
     }
 
     func refresh() {
-        guard !demo, started, !refreshing, !reconnecting, !blocked, !suspended, !shuttingDown else { return }
+        guard !demo, started, !refreshing, !blocked, !suspended, !shuttingDown else { return }
         refreshing = true
         let db = profiles, paths = self.paths
         let epoch = routeEpoch
@@ -300,54 +385,77 @@ final class Session: ObservableObject {
                 refreshing = false
                 if retry { refresh() }
             }
-            async let claudeTask = Task.detached(priority: .utility) { Monitor.measure(db, paths) }.value
-            async let geminiTask = Task.detached(priority: .utility) {
-                db.gemini == nil ? nil : Monitor.measureGemini(db)
-            }.value
-            async let bbTask = Task.detached(priority: .utility) {
-                db.bb == nil ? nil : Monitor.measureBB(db)
-            }.value
-
-            let result = await claudeTask
-            guard db == profiles, epoch == routeEpoch, !reconnecting, !suspended, !shuttingDown else {
-                _ = await (geminiTask, bbTask)
+            // Consume each route as soon as its own probe finishes. A slow or
+            // changing service must not defer protection on the other routes.
+            let measuring = ProxyService.allCases.filter { !changing.contains($0) && ($0 == .claude || db.active(for: $0) != nil) }
+            let traceIP = db.active?.egressIP.flatMap { ip in
+                networkAvailable && claudeGuard.needsTrace(for: ip, at: probeStart) ? ip : nil
+            }
+            await withTaskGroup(of: (ProxyService, Snapshot, RouteTrace?).self) { group in
+                for service in measuring {
+                    group.addTask(priority: .utility) {
+                        let sample = Monitor.measure(service, profiles: db, paths: paths)
+                        var trace: RouteTrace?
+                        if service == .claude, let traceIP, !Task.isCancelled,
+                           GuardVerdict.check(sample, expectedIP: traceIP) == .allowed {
+                            trace = await RouteTrace.measure(expected: traceIP)
+                        }
+                        return (service, sample, trace)
+                    }
+                }
+                for await (service, sample, trace) in group {
+                    guard db == profiles, epoch == routeEpoch, !suspended, !shuttingDown else {
+                        group.cancelAll()
+                        retry = true
+                        continue
+                    }
+                    guard !changing.contains(service) else { continue }
+                    logTransition(service: service, previous: snapshot(for: service), current: sample)
+                    var permitted = networkAvailable
+                    switch service {
+                    case .claude:
+                        snapshot = sample
+                        claudeGuard.update(with: sample, profiles: db, collectedSince: probeStart,
+                                           online: networkAvailable, trace: trace)
+                        if claudeGuard.enabled && claudeGuard.status != .allowed { permitted = false }
+                    case .antigravity: geminiSnapshot = sample
+                    case .bb: bbSnapshot = sample
+                    }
+                    let activeProfile = db.active(for: service)
+                    let proof = RouteProof(service, snapshot: sample,
+                        expected: activeProfile?.egressIP, online: permitted,
+                        since: probeStart, countryCode: activeProfile?.locale?.countryCode)
+                    applicationProtection.record(proof)
+                    isolationManager.updateProof(proof)
+                    statusChanged?()
+                }
+            }
+            guard db == profiles, epoch == routeEpoch, !suspended, !shuttingDown else {
                 retry = true
                 return
             }
-            logTransition(service: .claude, previous: snapshot, current: result)
-            snapshot = result
-            claudeGuard.update(with: result, profiles: db, collectedSince: probeStart, online: networkAvailable)
-            statusChanged?()
-
-            let (geminiResult, bbResult) = await (geminiTask, bbTask)
-            guard db == profiles, epoch == routeEpoch, !reconnecting, !suspended, !shuttingDown else {
-                retry = true
-                return
-            }
-            if let geminiResult { logTransition(service: .antigravity, previous: geminiSnapshot, current: geminiResult) }
-            if let bbResult { logTransition(service: .bb, previous: bbSnapshot, current: bbResult) }
-            if !changing.contains(.antigravity) { geminiSnapshot = geminiResult }
-            if !changing.contains(.bb) { bbSnapshot = bbResult }
-            statusChanged?()
             evaluateNotifications()
-            checkRecovery(after: result)
-            if !changing.contains(.antigravity), let geminiResult { checkGeminiRecovery(after: geminiResult) }
-            if !changing.contains(.bb), let bbResult { checkBBRecovery(after: bbResult) }
-            ensureServerLocales([(.claude, result), (.antigravity, geminiResult), (.bb, bbResult)])
+            if measuring.contains(.claude), let snapshot { checkRecovery(after: snapshot) }
+            if measuring.contains(.antigravity), let geminiSnapshot { checkGeminiRecovery(after: geminiSnapshot) }
+            if measuring.contains(.bb), let bbSnapshot { checkBBRecovery(after: bbSnapshot) }
+            ensureServerLocales(measuring.map { ($0, snapshot(for: $0)) })
         }
     }
 
     private func ensureServerLocales(_ measurements: [(ProxyService, Snapshot?)]) {
         guard !demo, !suspended, activity == nil else { return }
+        let now = ContinuousClock.now
         for (service, snap) in measurements {
             guard snap?.health == .connected,
                   let active = profiles.active(for: service),
                   active.locale == nil,
-                  !localeDetectionsInFlight.contains(active.id),
-                  !localeDetectionAttempted.contains(active.id) else { continue }
+                  !localeDetectionsInFlight.contains(active.id) else { continue }
+            if let retryAt = localeRetryAfter[active.id], now < retryAt { continue }
             localeDetectionsInFlight.insert(active.id)
-            localeDetectionAttempted.insert(active.id)
+            localeRetryAfter[active.id] = now.advanced(by: .seconds(600))
             let serverID = active.id
+            let expectedIP = active.egressIP
+            let expectedHost = active.host
             let port = service.port
             Task {
                 let detected = await Task.detached(priority: .utility) {
@@ -356,7 +464,13 @@ final class Session: ObservableObject {
                 self.localeDetectionsInFlight.remove(serverID)
                 guard let detected, !self.demo, !self.shuttingDown, self.activity == nil,
                       let idx = self.profiles.servers.firstIndex(where: { $0.id == serverID }),
-                      self.profiles.servers[idx].locale == nil else { return }
+                      self.profiles.servers[idx].locale == nil,
+                      self.profiles.servers[idx].host == expectedHost,
+                      self.profiles.servers[idx].egressIP == expectedIP else {
+                    self.localeRetryAfter[serverID] = ContinuousClock.now.advanced(by: .seconds(90))
+                    return
+                }
+                self.localeRetryAfter.removeValue(forKey: serverID)
                 var updated = self.profiles
                 updated.servers[idx].locale = detected
                 guard updated.valid else { return }
@@ -383,11 +497,12 @@ final class Session: ObservableObject {
 
     private func scheduleMonitoring() {
         timer?.invalidate()
-        let interval: TimeInterval = claudeGuard.enabled ? 5 : 15
+        let guarding = claudeGuard.enabled || applicationProtection.enabled
+        let interval: TimeInterval = guarding ? 5 : 15
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
-        timer?.tolerance = claudeGuard.enabled ? 0.5 : 2
+        timer?.tolerance = guarding ? 0.5 : 2
     }
 
     func setClaudeGuard(_ value: Bool) {
@@ -403,9 +518,9 @@ final class Session: ObservableObject {
         claudeGuard.revoke()
     }
 
-    func change(_ proposed: Profiles, success: String) async throws {
+    func change(_ proposed: Profiles, success: String, allowWhileSuspended: Bool = false) async throws {
         guard !demo else { throw RelayError("В тестовом режиме используются демонстрационные профили.") }
-        guard !suspended else { throw RelayError("Сначала включите прокси.") }
+        guard !suspended || allowWhileSuspended else { throw RelayError("Сначала включите прокси.") }
         var to = proposed
         for service in ProxyService.allCases {
             if let id = to.backupID(for: service), !to.availableBackups(for: service).contains(where: { $0.id == id }) {
@@ -415,11 +530,25 @@ final class Session: ObservableObject {
         let from = profiles, tunnel = self.tunnel
         guard !blocked, from.valid, to.valid else { throw RelayError("Профили недоступны.") }
         let changed = Self.changedServices(from: from, to: to)
+        for server in to.servers {
+            if let old = from.servers.first(where: { $0.id == server.id }),
+               old.host != server.host || old.egressIP != server.egressIP || old.upstream != server.upstream {
+                localeRetryAfter.removeValue(forKey: server.id)
+            }
+        }
+        if suspended {
+            let destination = to
+            try await Task.detached(priority: .utility) { try tunnel.updateStoppedPlists(from: from, to: destination) }.value
+            profiles = to
+            detail = success
+            statusChanged?()
+            return
+        }
         beginChanging(changed)
         defer { finishChanging() }
         let destination = to
-        try await Task.detached(priority: .utility) { try tunnel.change(from: from, to: destination) }.value
-        profiles = to
+        let saved = try await Task.detached(priority: .utility) { try tunnel.change(from: from, to: destination) }.value
+        profiles = saved
         detail = success
         for service in ProxyService.allCases {
             if changed.contains(service) {
@@ -564,6 +693,7 @@ final class Session: ObservableObject {
         }
         perform("Удаляем «\(server.name)»") {
             try await self.change(next, success: "Сервер «\(server.name)» удалён с этого Mac.")
+            UpstreamSecretStore.remove(for: server.id, paths: self.paths)
         }
     }
 
@@ -601,6 +731,8 @@ final class Session: ObservableObject {
 
     private func beginChanging(_ routes: Set<ProxyService>) {
         guard !routes.isEmpty else { return }
+        applicationProtection.invalidate(routes)
+        isolationManager.invalidate(routes)
         if routes.contains(.claude) { invalidateGuardRoute() } else { routeEpoch += 1 }
         changing = routes
         for service in routes {
@@ -669,12 +801,34 @@ final class Session: ObservableObject {
         }
     }
 
+    func stop() {
+        // A preview never starts services and must not clear another instance's files or pause leases.
+        guard !demo else { return }
+        timer?.invalidate()
+        timer = nil
+        network.cancel()
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+            self.sleepObserver = nil
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+        extensionServer.stop()
+        isolationManager.stop()
+        applicationProtection.stop()
+        claudeGuard.stop()
+    }
+
     func powerOffAndQuit() {
         guard activity == nil else { return }
         if demo { NSApp.terminate(nil); return }
         error = nil
         activity = "Выключаем прокси"
         shuttingDown = true
+        applicationProtection.invalidate()
+        isolationManager.stop()
         invalidateGuardRoute()
         let power = self.power, profiles = self.profiles
         Task {
@@ -710,7 +864,7 @@ final class Session: ObservableObject {
     }
 
     func copyDiagnostics() -> Bool {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.2.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.4.0"
         let text = DiagnosticReport.text(version: version, health: overallHealth, profiles: profiles, snapshot: snapshot,
                                          geminiSnapshot: geminiSnapshot, bbSnapshot: bbSnapshot)
         NSPasteboard.general.clearContents()
@@ -795,9 +949,10 @@ final class Session: ObservableObject {
             config.createsNewApplicationInstance = true
             config.environment = ClientLaunchConfig.environment(for: .claude, proxyURL: proxy,
                                                                 profiles: self.profiles, includeLocalhostBypass: true)
+            let startURL = protected ? "https://claude.ai/" : (self.screenShareMode ? "about:blank" : Ports.egressURL)
             let extra = ["--user-data-dir=\(self.paths.root.appendingPathComponent(folder).path)",
                          "--no-first-run", "--no-default-browser-check",
-                         protected ? "https://claude.ai/" : Ports.egressURL]
+                         startURL]
             config.arguments = ClientLaunchConfig.electronArguments(for: .claude, proxyURL: proxy,
                                                                     profiles: self.profiles, extraArguments: extra)
             _ = try await NSWorkspace.shared.openApplication(at: chrome, configuration: config)
@@ -813,7 +968,29 @@ final class Session: ObservableObject {
         }
     }
 
+    func recordBackupSummary(_ summary: BackupSummary) {
+        lastBackupSummary = summary
+        if !demo { UserDefaults.standard.set(summary.finishedAt.timeIntervalSince1970, forKey: "lastAIBackupTimestamp") }
+    }
+
+    private static let autoBackupQueue = DispatchQueue(label: "app.relaydesk.autobackup", qos: .background)
+
+    private func runAutoBackupIfDue() {
+        guard !demo, autoBackupEnabled else { return }
+        let last = UserDefaults.standard.double(forKey: "lastAIBackupTimestamp")
+        let due = last == 0 || Date().timeIntervalSince1970 - last >= 24 * 3600
+        guard due else { return }
+        let work = DispatchWorkItem(qos: .background, flags: .enforceQoS) { [weak self] in
+            guard let summary = try? AIBackupManager.runBackup(options: .configsAndSkillsOnly) else { return }
+            Task { @MainActor [weak self] in
+                self?.recordBackupSummary(summary)
+            }
+        }
+        Self.autoBackupQueue.asyncAfter(deadline: .now() + 15, execute: work)
+    }
+
     func updatePrivacy(_ transform: @escaping (inout PrivacySettings) -> Void) {
+        let previousDomains = profiles.privacy.protectedDomains
         var next = profiles
         transform(&next.privacy)
         guard next.valid else {
@@ -823,10 +1000,14 @@ final class Session: ObservableObject {
         error = nil
         profiles = next
         guard !demo else { return }
+        let domainsChanged = next.privacy.protectedDomains != previousDomains
         let store = self.store
         Task {
             do {
                 try await Task.detached(priority: .utility) { try store.save(next) }.value
+                if domainsChanged {
+                    await self.claudeGuard.reloadRouterIfNeeded()
+                }
             } catch {
                 self.error = error.localizedDescription
             }
@@ -898,6 +1079,9 @@ final class Session: ObservableObject {
 }
 
 struct Connection: Equatable {
-    let host: String; let user: String; let port: Int; let pin: String?; let key: String?; let egress: String?
-    init(_ p: Profile) { host = p.host; user = p.username; port = p.sshPort; pin = p.hostPin; key = p.identityFile; egress = p.egressIP }
+    let host: String; let user: String; let port: Int; let pin: String?; let key: String?; let egress: String?; let upstream: UpstreamConfig?
+    init(_ p: Profile) {
+        host = p.host; user = p.username; port = p.sshPort; pin = p.hostPin
+        key = p.identityFile; egress = p.egressIP; upstream = p.upstream
+    }
 }

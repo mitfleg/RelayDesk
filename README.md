@@ -1,103 +1,73 @@
 <p align="center">
-  <img src="docs/images/hero.png" alt="RelayDesk — свой сервер для Claude на Mac" width="100%">
+  <img src="docs/images/icon.png" width="88" alt="">
 </p>
-
+<h1 align="center">RelayDesk</h1>
 <p align="center">
-  <a href="https://github.com/mitfleg/RelayDesk/releases/latest"><img alt="Последний релиз" src="https://img.shields.io/github/v/release/mitfleg/RelayDesk?style=flat-square&color=3DBA75&label=%D1%80%D0%B5%D0%BB%D0%B8%D0%B7"></a>
-  <a href="https://github.com/mitfleg/RelayDesk/actions/workflows/ci.yml"><img alt="Тесты" src="https://img.shields.io/github/actions/workflow/status/mitfleg/RelayDesk/ci.yml?branch=main&style=flat-square&label=%D1%82%D0%B5%D1%81%D1%82%D1%8B"></a>
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-6F9BEF?style=flat-square&logo=apple&logoColor=white">
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-5.9-F05138?style=flat-square&logo=swift&logoColor=white">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-helper-000000?style=flat-square&logo=rust&logoColor=white">
-  <a href="LICENSE"><img alt="Лицензия MIT" src="https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-MIT-A4BEEC?style=flat-square"></a>
+  <strong>Отдельный маршрут для Claude, Antigravity и BB на Mac</strong><br>
+  Свой VPS по SSH или готовый прокси · macOS 13+ · Apple Silicon и Intel
 </p>
-
 <p align="center">
-  <b><a href="https://github.com/mitfleg/RelayDesk/releases/latest">Скачать</a></b> ·
-  <a href="#видеообзор">Видео</a> ·
+  <a href="https://github.com/mitfleg/RelayDesk/releases/latest"><strong>Скачать для macOS</strong></a> ·
+  <a href="#что-нового-в-252">Что нового в 2.5.2</a> ·
   <a href="#быстрый-старт">Быстрый старт</a> ·
-  <a href="docs/guide.md">Подробное руководство</a> ·
-  <a href="docs/development.md">Сборка</a> ·
+  <a href="docs/guide.md">Руководство</a> ·
+  <a href="https://youtu.be/KtvxrBrWI4o">Видео</a> ·
   <a href="README.en.md">English</a>
 </p>
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero.png">
+  <img width="100%" src="docs/images/overview-light.png" alt="Обзор RelayDesk. У каждого из трёх приложений свой сервер, график отклика и кнопка запуска. Внизу видны последние события.">
+</picture>
 
-**RelayDesk** — приложение в строке меню macOS, которое само настраивает ваш собственный VPS, пускает через него весь трафик Claude и закрывает Claude выход в сеть при любом сбое, пока маршрут снова не проверен.
+Из строки меню можно переключить Claude на другой сервер, пока Antigravity и BB продолжают работать через свои. Перед переключением RelayDesk проверяет исходящий IP через новый маршрут. Для каждого приложения можно выбрать резервный сервер.
 
-Обычный VPN или прокси-расширение держат Claude ровно до первого сбоя. Туннель моргнул, сменился Wi-Fi, Mac проснулся после сна — и запрос уходит напрямую, с вашего домашнего IP. RelayDesk работает по принципу **«лучше закрыто, чем утечка»**.
+## Что нового в 2.5.2
 
-## Видеообзор
+- **VLESS при включённом VPN.** Если проверка IP зависает, в [настройках подключения](docs/images/setup-vless-direct.png) можно выбрать Wi-Fi или Ethernet для связи с VLESS-сервером. Настройка действует только для этого профиля. По умолчанию действует маршрут macOS.
+- **Импорт и проверка IP.** RelayDesk распознаёт ссылки из Markdown, даже если они начинаются с `vless\://`. Если ipify не вернул IPv4, приложение обращается к Cloudflare через тот же прокси. При несовпадении IP проверка останавливается.
+- **RelayDesk Companion.** В расширении появились светлая и тёмная темы, статус текущей вкладки и кнопка добавления сайта. При паузе индикатор Claude становится оранжевым. После сбоя проверку можно повторить прямо во вкладке.
 
-<a href="https://youtu.be/KtvxrBrWI4o"><img src="docs/images/video.jpg" alt="Видеообзор RelayDesk на YouTube" width="640"></a>
-
-**[▶ Смотреть на YouTube](https://youtu.be/KtvxrBrWI4o)** (14 минут): установка, свой VPS, резервный сервер, защита Claude и живой тест Kill Switch.
-
-## Возможности
-
-- **Свой VPS за пару минут.** RelayDesk сам ставит и настраивает Tinyproxy на Ubuntu или Debian. Консоль Linux не нужна.
-- **Зашифрованный SSH-туннель.** Прокси на сервере слушает только `127.0.0.1`, снаружи к нему не подключиться.
-- **Отдельный ограниченный ключ.** Ключ RelayDesk на сервере умеет только пробрасывать порт прокси: без консоли и без команд.
-- **Проверка исходящего IP.** Адрес проверяется через сам туннель и сверяется с ожидаемым.
-- **Автовосстановление и резерв.** Туннель поднимается сам. При долгом сбое RelayDesk переключается на резервный VPS, если его IP совпадает с ожидаемым.
-- **Защита Claude для четырёх клиентов:** Chrome, Safari, Claude Desktop и Claude Code в терминале. Работает через штатный профиль macOS, без перехвата HTTPS и без корневых сертификатов.
-- **Kill Switch.** Шлюз пускает Claude, только пока IP подтверждён: проверка каждые 5 секунд, допуск на 28 секунд с защитой от единичного сетевого сбоя. Несовпадение IP или падение туннеля — и соединения Claude закрываются.
-- **Остальной интернет не трогается.** YouTube, Git, обновления и ваш VPN работают как раньше.
-- **Диагностика без секретов.** Отчёт копируется одной кнопкой, пароли, ключи и IP из него вырезаются.
-
-## Скриншоты
-
-<img src="docs/images/overview-light.png" alt="Обзор маршрутов Antigravity, Claude и BB в RelayDesk" width="900">
+### Мини-панель и расширение
 
 <table>
   <tr>
-    <td align="center"><img src="docs/images/dashboard-dark.png" alt="Панель в строке меню" width="260"><br><sub>Панель в строке меню</sub></td>
-    <td align="center"><img src="docs/images/servers.png" alt="Серверы и резерв" width="340"><br><sub>Серверы и резервный VPS</sub></td>
-    <td align="center"><img src="docs/images/settings-protection.png" alt="Защита Claude" width="340"><br><sub>Защита Claude и проверка клиентов</sub></td>
+    <th width="33%">В строке меню</th>
+    <th width="33%">Маршрут проверен</th>
+    <th width="33%">Запросы на паузе</th>
+  </tr>
+  <tr>
+    <td valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png"><img src="docs/images/dashboard-light.png" alt="Быстрая смена серверов и запуск приложений из строки меню"></picture></td>
+    <td valign="top"><img src="docs/images/companion-dark.png" alt="Companion в тёмной теме. Автопауза для текущего сайта включена"></td>
+    <td valign="top"><img src="docs/images/companion-paused.png" alt="Companion в светлой теме. Запросы к сайту остановлены, Antigravity остаётся на связи"></td>
   </tr>
 </table>
 
-## Как это работает
+Чтобы подключить **Companion** в Chrome, Brave или Edge, откройте **Защита → Профиль Claude**, включите локальный мост и нажмите **Открыть папку расширения**. В браузере включите режим разработчика и загрузите эту папку как распакованное расширение. [Как настроить список сайтов и WebRTC](docs/guide.md#relaydesk-companion)
 
-```mermaid
-flowchart LR
-    subgraph mac["Ваш Mac"]
-        chrome["Chrome"] --> gate
-        safari["Safari"] --> gate
-        desktop["Claude Desktop"] --> gate
-        code["Claude Code"] --> gate
-        gate{{"Шлюз допуска RelayDesk<br/>IP подтверждён?"}}
-        other["Остальные сайты"]
-    end
-    gate -- "SSH-туннель" --> vps["Ваш VPS<br/>Tinyproxy на 127.0.0.1"]
-    vps --> claude(("Claude"))
-    other -. "напрямую или через ваш VPN" .-> net(("Интернет"))
-```
+## Быстрый старт
 
-- **Chrome** получает обязательный PAC только для доменов Claude. Политика Chrome сильнее прокси-расширений.
-- **Safari** использует встроенный в macOS сетевой релей. **Claude Desktop** получает управляемый прокси.
-- **Claude Code** настраивается кнопкой в RelayDesk. В режиме защищённого запуска он работает внутри системной песочницы macOS и может выйти в сеть только через шлюз.
-- Шифрование не вскрывается: RelayDesk не видит содержимое запросов.
+1. Скачайте универсальный ZIP из [релизов](https://github.com/mitfleg/RelayDesk/releases). Распакуйте его и перенесите все четыре приложения в одну папку «Программы». Откройте **RelayDesk**.
+2. Нажмите значок в строке меню и выберите **Серверы → Добавить сервер**. Отметьте приложения и выберите способ подключения.
 
-Подробности — в [руководстве](docs/guide.md).
+   - [Готовый прокси / VLESS](docs/images/setup-vless-direct.png) — вставьте ссылку, сверьте сервер и порт. Поддерживаются VLESS с REALITY или TLS, Trojan, Shadowsocks, SOCKS5, HTTP и HTTPS.
+   - [Свой VPS по SSH](docs/images/setup-light.png) — укажите адрес, пользователя и пароль или SSH-ключ. Сверьте отпечаток с панелью хостинга. RelayDesk настроит Tinyproxy и создаст отдельный ключ.
 
-## Требования
+3. Нажмите **Продолжить** и дождитесь проверки IP. В **Обзоре** нажмите **Открыть** рядом с приложением. Если оно уже запущено, сначала полностью закройте его.
+4. Для защиты Claude в Chrome, Safari и Claude Desktop на macOS 14+ откройте [Защита → Профиль Claude](docs/images/settings-protection.png), выберите **Установить только защиту** и подтвердите установку в macOS. Затем нажмите **Проверить Chrome и Safari**.
 
-- **Mac:** macOS 13 или новее, Apple Silicon или Intel. Для защиты Chrome, Safari и Claude Desktop нужна macOS 14 или новее.
-- **Сервер:** Ubuntu 22.04, 24.04, 26.04 или Debian 12 с systemd. Подойдёт самый дешёвый тариф.
-- **Доступ к серверу:** вход по паролю или SSH-ключу, права root или sudo.
+> **Если выбран режим «Напрямую»**, соединение с VLESS-сервером обходит VPN. Сервер увидит внешний IP вашей сети. Чтобы вернуться к системному маршруту, выберите «Как в macOS». [Подробнее](docs/guide.md#подключение-vless-при-работающем-vpn)
 
-## Установка
+Для автоматической настройки VPS нужны Ubuntu 22.04, 24.04, 26.04 или Debian 12 с systemd и права root либо sudo. Для готового прокси доступ по SSH не нужен.
 
-### Готовая сборка
+<details>
+<summary><strong>Установка, обновление и сборка из исходников</strong></summary>
 
-1. Скачайте `RelayDesk-…-macOS-universal.zip` со страницы [последнего релиза](https://github.com/mitfleg/RelayDesk/releases/latest).
-2. Распакуйте архив и перенесите **RelayDesk.app**, **Claude via RelayDesk.app**, **Antigravity via RelayDesk.app** и **BB via RelayDesk.app** в одну папку «Программы».
-3. Откройте приложение.
+В архив входят `RelayDesk.app` и три приложения для запуска через прокси — `Claude via RelayDesk.app`, `Antigravity via RelayDesk.app` и `BB via RelayDesk.app`. При обновлении завершите RelayDesk через ⌘Q и замените все четыре приложения. Работающие туннели на это время остановятся.
 
-> [!NOTE]
-> Сборка подписана локально (ad hoc), без платного сертификата Apple Developer. При первом запуске macOS может попросить разрешение: **Системные настройки → Конфиденциальность и безопасность → «Всё равно открыть»**. Если не хотите доверять готовой сборке, соберите приложение сами — это одна команда.
+Сборка подписана локально (ad hoc). При первом запуске macOS может запросить разрешение в разделе «Конфиденциальность и безопасность».
 
-### Из исходников
+Для сборки нужны Xcode Command Line Tools и Rust с Cargo. Установщик помещает приложения в `~/Applications`.
 
 ```sh
 git clone https://github.com/mitfleg/RelayDesk.git
@@ -105,76 +75,46 @@ cd RelayDesk
 ./install.command
 ```
 
-Скрипт соберёт все четыре приложения под ваш Mac и установит их в `~/Applications`. Для сборки нужны Xcode Command Line Tools и Rust (`cargo`). Подробнее — в [docs/development.md](docs/development.md).
+[Сборка, тесты и подпись](docs/development.md) · [Миграция со старой версии](docs/guide.md#установка-и-обновление) · [Удаление](docs/guide.md#удаление)
 
-## Antigravity и BB
-
-При добавлении или редактировании VPS отметьте нужные сервисы: **Claude**, **Antigravity** и/или **BB**. Один сервер может обслуживать сразу несколько сервисов, либо у каждого может быть свой активный и резервный VPS. RelayDesk проверяет исходящий IP до переключения и поднимает отдельные локальные порты: `18889` (Claude), `18890` (Antigravity) и `18893` (BB).
-
-Для запуска настольных **Antigravity** и **BB** через прокси используйте **Antigravity via RelayDesk.app** и **BB via RelayDesk.app** (или кнопки **«Открыть»** в панели RelayDesk), предварительно закрыв обычные окна этих приложений. Лаунчеры проверяют исходящий IP на старте и передают параметры прокси (с исключением `localhost` / `127.0.0.1`) только процессу приложения, не изменяя его файлы.
-
-Для отдельного CLI-провайдера `agy acp` в BB можно указать `command` как путь к `RelayDesk.app/Contents/Resources/agy-relaydesk` (кнопка копирования есть в «Настройки» → «Приложения») и `args` как `["acp"]`. Обновление RelayDesk само по себе настройки BB не меняет. Видимость модели в BB не подтверждает успешный запрос: проверьте новый диалог.
-
-## Быстрый старт
-
-1. Нажмите значок RelayDesk в строке меню → **«Серверы» → «Добавить сервер»**.
-2. Введите адрес VPS, пользователя и пароль или ключ. Сверьте отпечаток сервера с панелью хостинга.
-3. Дождитесь окончания настройки: RelayDesk установит Tinyproxy, создаст отдельный ключ и проверит исходящий IP.
-4. Выберите приложения для сервера. Нажмите **«Развернуть»**, чтобы проверить состояние маршрутов в обзоре.
-5. Откройте **«Защита»**, установите профиль macOS и нажмите **«Проверить Chrome и Safari»**.
-
-Резервный сервер, Claude Code и защищённый запуск описаны в [руководстве](docs/guide.md).
-
-## Безопасность и приватность
-
-- Пароль SSH нужен только при настройке и хранится в Связке ключей лишь на время вызова OpenSSH.
-- Для постоянной работы создаётся отдельный ключ в `~/Library/Application Support/RelayDesk/Keys` с правами `0600`.
-- Запись в `authorized_keys` на сервере разрешает только проброс к `127.0.0.1:8888` и запрещает оболочку.
-- RelayDesk не расшифровывает HTTPS, не ставит корневые сертификаты и не использует TUN-интерфейс.
-- Профиль macOS меняет маршрут только для доменов Claude и Anthropic.
-
-Нашли уязвимость? Пожалуйста, напишите по инструкции из [SECURITY.md](SECURITY.md), а не в открытый issue.
-
-## Как всё убрать
-
-1. В RelayDesk снимите галочку **«Блокировать Claude без проверенного VPS»** или удалите профиль «RelayDesk — защита Claude» в Системных настройках.
-2. Чтобы отозвать доступ к серверу, удалите строку RelayDesk из `~/.ssh/authorized_keys` на VPS.
-3. Выйдите из RelayDesk и запустите `./uninstall.command` или удалите приложение из «Программ».
-
-## Частые вопросы
-
-<details>
-<summary><b>Почему пинг больше 1000 мс?</b></summary>
-
-Это время полного HTTPS-запроса туда и обратно через туннель, а не ping до сервера. Для далёкого VPS 1–1,5 секунды — нормально. Чем ближе сервер, тем меньше задержка.
 </details>
 
-<details>
-<summary><b>Будет ли работать мой обычный VPN?</b></summary>
+## Что изменилось с 2.2.0
 
-Да. RelayDesk меняет маршрут только для Claude. Остальные сайты идут как раньше — напрямую или через ваш VPN.
-</details>
+Мини-панель и основное окно получили новый дизайн в стиле Liquid Glass. На экране «Серверы» можно назначить резерв для каждого приложения. Если соединение оборвалось, откройте маршрут и посмотрите, на каком этапе остановилась проверка.
 
-<details>
-<summary><b>Что будет, если закрыть RelayDesk?</b></summary>
+<table>
+  <tr><th width="50%">Основные и резервные серверы</th><th width="50%">Диагностика маршрута</th></tr>
+  <tr>
+    <td><img src="docs/images/servers.png" alt="Список серверов и выбор резерва для каждого приложения"></td>
+    <td><img src="docs/images/dashboard-diagnostics.png" alt="Диагностика Antigravity. SSH работает, но локальный порт 18890 закрыт"></td>
+  </tr>
+</table>
 
-Профиль продолжит направлять Claude на локальный шлюз, а шлюза нет. Поэтому Claude не откроется, а остальные сайты будут работать. Вернуть обычный доступ можно, сняв галочку защиты или удалив профиль.
-</details>
+| Задача | Где искать |
+| --- | --- |
+| Подключить готовый прокси вместо настройки VPS | [Серверы → Добавить сервер](#быстрый-старт) |
+| Приостановить программу при потере маршрута, задать IP, подсети CIDR или страны | [Защита → Приложения](docs/guide.md#правила-для-приложений) |
+| Проверить доступ к шести сайтам и API, репутацию IP, DNS, IPv6 и WebRTC | [Защита → Диагностика](docs/guide.md#диагностика-утечек) |
+| Запустить команду через проверенный маршрут или получить статус в JSON | [Команды relaydesk run и relaydesk status](docs/guide.md#командная-строка) |
+| Запустить агента в Linux с доступом к одной папке проекта или без доступа к папкам Mac | [Защита → Изоляция](docs/guide.md#агенты-в-linux-бета) |
+| Сохранить настройки, навыки и недавние переписки на Mac | [Защита → Копии](docs/guide.md#локальные-копии) |
+| Скрыть IP и адреса серверов перед демонстрацией экрана | [Значок глаза в мини-панели или в обзоре](docs/guide.md#демонстрация-экрана) |
 
-<details>
-<summary><b>Видит ли RelayDesk мои переписки с Claude?</b></summary>
+## Как работает защита
 
-Нет. Трафик идёт внутри TLS, RelayDesk его не расшифровывает и ничего не записывает.
-</details>
+**Профиль Claude** направляет выбранные домены через локальный шлюз. При смене исходящего IP, обрыве туннеля или истечении проверки шлюз закрывает соединения. Если закрыть RelayDesk и оставить профиль установленным, эти сайты перестанут открываться. [Как вернуть обычный доступ](docs/guide.md#kill-switch)
 
-## Сторонние компоненты
+**Автопауза приложений** срабатывает после обнаружения сбоя. При запуске через Finder она сама по себе не меняет маршрут. Запускайте программу через RelayDesk и учитывайте, что некоторые клиенты игнорируют настройки прокси. [Как работает пауза](docs/guide.md#как-работает-пауза)
 
-- [Mihomo](https://github.com/MetaCubeX/mihomo) — встроенный маршрутизатор, GNU GPL v3. Лицензия и ссылка на исходники лежат внутри приложения.
-- [Tinyproxy](https://tinyproxy.github.io/) — ставится на ваш сервер из репозитория дистрибутива.
-- Rust-помощник `client-relay` использует tokio, hyper и rustls.
+**Расширение** останавливает запросы к сайтам из списка, если маршрут Claude не подтверждён. Остальные вкладки продолжают работать. Ограничение WebRTC действует на весь профиль браузера.
 
-## Лицензия
+RelayDesk не расшифровывает HTTPS и не устанавливает корневой сертификат. RelayDesk хранит ключи и пароли прокси на Mac. Перед отправкой диагностики уберите из неё личные данные. Об уязвимостях сообщайте [приватно](SECURITY.md).
+
+## Справка
+
+- [Видеообзор на русском, 14 минут](https://youtu.be/KtvxrBrWI4o) — настройка VPS, резервный сервер и проверка Kill Switch в более ранней версии.
+- [Руководство](docs/guide.md) · [Claude Code](docs/guide.md#claude-code) · [Antigravity и BB](docs/guide.md#antigravity-и-bb) · [Как помочь проекту](CONTRIBUTING.md) · [CI](https://github.com/mitfleg/RelayDesk/actions/workflows/ci.yml)
+- [Mihomo](https://github.com/MetaCubeX/mihomo) входит в сборку по лицензии GPLv3. Лицензия и ссылка на исходники есть в приложении. [Tinyproxy](https://tinyproxy.github.io/) устанавливается из репозитория дистрибутива на VPS. Компонент `client-relay` использует Tokio, Hyper и rustls.
 
 [MIT](LICENSE) © mitfleg
-
-RelayDesk — независимый проект. Он не связан с Anthropic и не одобрен ею. Claude — товарный знак Anthropic.

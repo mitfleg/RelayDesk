@@ -53,8 +53,9 @@ public struct ProxyPower: Sendable {
         guard !candidates.isEmpty else { return }
 
         let disabled = try driver.disabledLabels()
-        let saved = candidates.map {
-            SavedService(service: $0.0, wasLoaded: $0.1, wasDisabled: disabled.contains($0.0.label))
+        let saved = candidates.map { candidate in
+            let readable = FileManager.default.isReadableFile(atPath: plist(candidate.0).path)
+            return SavedService(service: candidate.0, wasLoaded: candidate.1 && readable, wasDisabled: disabled.contains(candidate.0.label))
         }
         for job in saved where job.wasLoaded {
             guard FileManager.default.isReadableFile(atPath: plist(job.service).path) else {
@@ -130,7 +131,7 @@ public struct ProxyPower: Sendable {
             if !job.wasDisabled || shouldLoad {
                 try driver.setEnabled(true, label: label)
             }
-            if shouldLoad && !driver.loaded(label) {
+            if shouldLoad && !driver.loaded(label) && FileManager.default.isReadableFile(atPath: plist(job.service).path) {
                 try driver.boot(label, file: plist(job.service))
             }
             if job.wasDisabled && shouldLoad {

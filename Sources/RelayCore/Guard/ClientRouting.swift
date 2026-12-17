@@ -38,13 +38,18 @@ public enum ClientRouting {
         Data(SHA256.hash(data: publicKey)).base64EncodedString()
     }
 
-    public static func verificationScope(publicKey: Data) -> String {
+    public static func verificationScope(publicKey: Data, domains: [String] = domains) -> String {
+        let settings = chromeSettings(domains: domains)
         let parts = [identifier, fingerprint(publicKey), desktopURL, String(relayPort),
-                     chromeSettings["ProxyPacUrl"] as? String ?? ""] + domains
+                     settings["ProxyPacUrl"] as? String ?? ""] + domains
         return fingerprint(Data(parts.joined(separator: "\n").utf8))
     }
 
     public static var chromeSettings: [String: Any] {
+        chromeSettings(domains: domains)
+    }
+
+    public static func chromeSettings(domains: [String]) -> [String: Any] {
         let list = domains.map { "\"\($0)\"" }.joined(separator: ",")
         let script = """
         function FindProxyForURL(url, host) {
@@ -67,8 +72,11 @@ public enum ClientRouting {
         return [previous] + (previous["PayloadContent"] as? [[String: Any]] ?? [])
     }
 
-    public static func profile(publicKey: Data, shellExecutable: URL? = nil, replacing previousProfile: Data? = nil) throws -> Data {
+    public static func profile(publicKey: Data, shellExecutable: URL? = nil,
+                               replacing previousProfile: Data? = nil,
+                               domains: [String] = domains) throws -> Data {
         _ = try P256.Signing.PublicKey(derRepresentation: publicKey)
+        let resolvedDomains = domains.isEmpty ? Self.domains : domains
         let previous = previousPayloads(previousProfile)
         func payload(_ type: String, _ id: String, _ name: String, _ fields: [String: Any]) -> [String: Any] {
             let uuid = previous.first { $0["PayloadIdentifier"] as? String == id && $0["PayloadType"] as? String == type }?["PayloadUUID"] as? String
@@ -84,10 +92,13 @@ public enum ClientRouting {
         if shellExecutable != nil { identity[localCodeMarker] = true }
         var contents = [
             payload("com.apple.relay.managed", identifier + ".relay", "Маршрут Safari", [
-                "MatchDomains": domains, "AllowDNSFailover": false,
+                "MatchDomains": resolvedDomains, "AllowDNSFailover": false,
                 "Relays": [["HTTP2RelayURL": "https://127.0.0.1:\(relayPort)", "RawPublicKeys": [publicKey]]]
             ]),
-            payload(chrome, identifier + ".chrome", "Маршрут Claude в Chrome", ["ProxySettings": chromeSettings]),
+            payload(chrome, identifier + ".chrome", "Маршрут ИИ в Chrome", [
+                "ProxySettings": chromeSettings(domains: resolvedDomains),
+                "WebRtcIPHandling": "disable_non_proxied_udp",
+            ]),
             payload(desktop, identifier + ".desktop", "Прокси Claude Desktop", ["egressProxyUrl": desktopURL]),
             payload(appDomain, identifier + ".identity", "Ключ RelayDesk", identity),
         ]
@@ -130,11 +141,12 @@ public enum ClientRouting {
         return CFPreferencesCopyAppValue(key as CFString, domain as CFString)
     }
 
-    public static func applied(publicKey: Data) -> Bool {
+    public static func applied(publicKey: Data, domains: [String] = domains) -> Bool {
+        let resolvedDomains = domains.isEmpty ? Self.domains : domains
         guard managed(marker, appDomain) as? String == fingerprint(publicKey),
               managed("egressProxyUrl", desktop) as? String == desktopURL,
               managed("egressProxyPacUrl", desktop) == nil,
               let chromeValues = managed("ProxySettings", chrome) as? NSDictionary else { return false }
-        return chromeValues.isEqual(to: chromeSettings)
+        return chromeValues.isEqual(to: chromeSettings(domains: resolvedDomains))
     }
 }

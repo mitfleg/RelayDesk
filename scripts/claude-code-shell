@@ -10,6 +10,7 @@ if [ "${HTTPS_PROXY:-${https_proxy:-}}" = 'http://127.0.0.1:18892' ]; then
     proxy='http://127.0.0.1:18891'
     export HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy"
     export http_proxy="$proxy" https_proxy="$proxy" all_proxy="$proxy"
+    export NO_PROXY='' no_proxy='' NODE_USE_ENV_PROXY=1
 fi
 
 exec /bin/sh -c "$1"

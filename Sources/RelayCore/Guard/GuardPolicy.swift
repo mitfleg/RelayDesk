@@ -28,8 +28,18 @@ public struct GuardEndpoint: Codable, Sendable {
     public var proxyURL: String { "http://127.0.0.1:\(port)" }
 
     public var sandboxProfile: String {
-        "(version 1)(allow default)(deny network-outbound)" +
-        "(allow network-outbound (remote tcp \"localhost:\(port)\"))"
+        Self.sandboxProfile(port: port)
+    }
+
+    public static func sandboxProfile(port: UInt16) -> String {
+        "(version 1)(allow default)" +
+        "(deny network-outbound)" +
+        "(allow network-outbound (remote tcp \"localhost:\(port)\"))" +
+        "(deny mach-lookup " +
+        "(global-name \"com.apple.dnssd.service\")" +
+        "(global-name \"com.apple.nsurlsessiond\")" +
+        "(global-name \"com.apple.cfnetwork.cfnetworkagent\")" +
+        "(global-name \"com.apple.nehelper\"))"
     }
 
     public static func location(_ paths: Paths) -> URL {
@@ -46,14 +56,19 @@ public struct GuardEndpoint: Codable, Sendable {
         guard let endpoint, endpoint.port != 0, endpoint.pid > 1, endpoint.pid != getpid() else {
             throw RelayError("Откройте RelayDesk и включите защиту Claude.")
         }
+        try endpoint.verifyOwner(executable: executable)
+        return endpoint
+    }
+
+    public func verifyOwner(executable: String) throws {
+        guard port > 0, pid > 1 else { throw RelayError("Некорректный адрес шлюза.") }
         var buffer = [CChar](repeating: 0, count: 4096)
         let size = buffer.count
-        let n = proc_pidpath(endpoint.pid, &buffer, UInt32(size))
+        let n = proc_pidpath(pid, &buffer, UInt32(size))
         guard n > 0, URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath()
                 == URL(fileURLWithPath: executable).resolvingSymlinksInPath() else {
             throw RelayError("Шлюз RelayDesk недоступен. Откройте приложение и проверьте защиту Claude.")
         }
-        return endpoint
     }
 
     public func verifyRoute() -> Bool {

@@ -4,12 +4,87 @@ import RelayCore
 
 enum ProtectedClaude {
     static let cliFlag = "--protected-claude-code"
+    static let isolatedFlag = "--isolated-claude"
+    static let isolatedAgentFlag = "--isolated-agent"
     static let sandbox = "/usr/bin/sandbox-exec"
 
     static func command(executable: String) -> String { "\(Run.quote(executable)) \(cliFlag)" }
 
+    static func isolated(_ arguments: [String], appExecutable: String) throws -> Never {
+        var gatewayOverride: UInt16?
+        var offline = false
+        var workspacePath: String?
+        var forwarded: [String] = []
+        for arg in arguments {
+            if arg == "--offline" {
+                offline = true
+                forwarded.append(arg)
+            } else if arg.hasPrefix("--gateway="), let port = UInt16(arg.dropFirst(10)), port > 0 {
+                gatewayOverride = port
+            } else if arg.hasPrefix("--workspace=") {
+                workspacePath = String(arg.dropFirst(12))
+                forwarded.append(arg)
+            } else {
+                forwarded.append(arg)
+            }
+        }
+        if let workspacePath {
+            _ = try IsolationManager.validateWorkspace(URL(fileURLWithPath: workspacePath))
+        }
+        let paths = Paths()
+        let portArgument: String
+        let ownerPID: String
+        if offline {
+            portArgument = "0"
+            ownerPID = String(getpid())
+        } else {
+            let endpoint: GuardEndpoint
+            if let gatewayOverride {
+                let isolationFile = IsolationManager.endpointFile(in: paths)
+                if let data = try? Data(contentsOf: isolationFile),
+                   let saved = try? JSONDecoder().decode(GuardEndpoint.self, from: data),
+                   saved.port == gatewayOverride {
+                    try saved.verifyOwner(executable: appExecutable)
+                    endpoint = saved
+                } else {
+                    let loaded = try AppBinding.resolve("com.anthropic.claude-code", executable: appExecutable)?.endpoint ??
+                        GuardEndpoint.load(paths, executable: appExecutable)
+                    guard loaded.port == gatewayOverride else {
+                        throw RelayError("Запрошенный порт шлюза \(gatewayOverride) не принадлежит активному RelayDesk.")
+                    }
+                    endpoint = loaded
+                }
+            } else {
+                endpoint = try AppBinding.resolve("com.anthropic.claude-code", executable: appExecutable)?.endpoint ??
+                    GuardEndpoint.load(paths, executable: appExecutable)
+            }
+            guard endpoint.verifyRoute() else {
+                throw RelayError("Проверьте установку приложения и разрешённый IP шлюза (или отключённый рубильник сети).")
+            }
+            portArgument = String(endpoint.port)
+            ownerPID = String(endpoint.pid)
+        }
+        guard let script = Bundle.main.url(forResource: "launch", withExtension: "mjs", subdirectory: "isolation") else {
+            throw RelayError("Встроенный модуль изоляции не найден в RelayDesk.app.")
+        }
+        let tools = ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":") ?? []
+        func binary(_ name: String) -> String? {
+            tools.map { String($0) + "/" + name }.first { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) }
+        }
+        guard let node = binary("node"), binary("docker") != nil else {
+            throw RelayError("Для изоляции нужны Node.js 22+ и Docker Desktop.")
+        }
+        let args = [node, script.path, portArgument, ownerPID] + forwarded
+        var argv = args.map { strdup($0) }
+        argv.append(nil)
+        _ = argv.withUnsafeMutableBufferPointer { execv(node, $0.baseAddress!) }
+        argv.forEach { free($0) }
+        throw RelayError("Не удалось запустить изоляцию агента.")
+    }
+
     static func runCLI(_ arguments: [String], appExecutable: String) throws -> Never {
-        let endpoint = try GuardEndpoint.load(Paths(), executable: appExecutable)
+        let binding = try AppBinding.resolve("com.anthropic.claude-code", executable: appExecutable)
+        let endpoint = try binding?.endpoint ?? GuardEndpoint.load(Paths(), executable: appExecutable)
         guard FileManager.default.isExecutableFile(atPath: sandbox) else {
             throw RelayError("В этой версии macOS защищённый запуск недоступен.")
         }
@@ -24,7 +99,7 @@ enum ProtectedClaude {
         }
 
         let profiles = (try? ProfileStore().load()) ?? Profiles()
-        let variables = proxyVariables(endpoint, profiles: profiles)
+        let variables = proxyVariables(endpoint, profiles: profiles, service: binding?.service ?? .claude)
         let data = try JSONSerialization.data(withJSONObject: ["env": variables], options: [.sortedKeys])
         let settings = String(decoding: data, as: UTF8.self)
         for (name, value) in variables { setenv(name, value, 1) }
@@ -36,8 +111,8 @@ enum ProtectedClaude {
         throw RelayError("macOS не запустила защищённый Claude Code (\(failed)).")
     }
 
-    static func proxyVariables(_ endpoint: GuardEndpoint, profiles: Profiles = Profiles()) -> [String: String] {
-        ClientLaunchConfig.environment(for: .claude, proxyURL: endpoint.proxyURL,
+    static func proxyVariables(_ endpoint: GuardEndpoint, profiles: Profiles = Profiles(), service: ProxyService = .claude) -> [String: String] {
+        ClientLaunchConfig.environment(for: service, proxyURL: endpoint.proxyURL,
                                        profiles: profiles, includeLocalhostBypass: false)
     }
 

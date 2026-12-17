@@ -54,10 +54,13 @@ public enum Routing {
             throw RelayError("Не удалось прочитать настройки Claude Code как JSON. Файл не изменён.")
         }
         var env = original["env"] as? [String: Any] ?? [:]
-        for key in ["HTTPS_PROXY", "HTTP_PROXY"] {
+        for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
             env[key] = Ports.proxy
             if env[key.lowercased()] != nil { env[key.lowercased()] = Ports.proxy }
         }
+        env["NO_PROXY"] = ""
+        if env["no_proxy"] != nil { env["no_proxy"] = "" }
+        env["NODE_USE_ENV_PROXY"] = "1"
         let profiles = (try? ProfileStore(paths).load()) ?? Profiles()
         let desired = ClientLaunchConfig.environment(for: .claude, proxyURL: Ports.proxy,
                                                      profiles: profiles, includeLocalhostBypass: false)

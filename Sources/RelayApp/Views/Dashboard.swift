@@ -28,7 +28,7 @@ enum RelayPrompt: Equatable {
 
 struct RouteActions {
     let navigate: (Page) -> Void
-    let addServer: () -> Void
+    let addServer: (ProxyService?) -> Void
     let confirm: (RelayPrompt) -> Void
 }
 
@@ -39,7 +39,7 @@ struct ConfirmAction: ViewModifier {
     let actions: RouteActions
 
     func body(content: Content) -> some View {
-        content.disabled(prompt != nil)
+        content.disabled(prompt != nil).accessibilityHidden(prompt != nil)
             .overlay {
                 if let question = prompt {
                     ZStack {
@@ -52,11 +52,13 @@ struct ConfirmAction: ViewModifier {
                                 Text(message(question)).font(.callout).fixedSize(horizontal: false, vertical: true)
                                 HStack {
                                     Spacer()
-                                    Button("Отмена") { prompt = nil }.keyboardShortcut(.cancelAction)
+                                    Button("Отмена") { prompt = nil }.buttonStyle(ActionStyle()).keyboardShortcut(.cancelAction)
                                     Button(question.action) { prompt = nil; accept(question) }
-                                        .buttonStyle(.borderedProminent).disabled(model.activity != nil)
+                                        .buttonStyle(PrimaryGlassButtonStyle()).disabled(model.activity != nil)
                                 }
-                            }.padding(20).frame(maxWidth: 350).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            }.padding(20).frame(maxWidth: 350)
+                                .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+                                .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
                         }
                     }
                 }
@@ -91,28 +93,40 @@ struct ConfirmAction: ViewModifier {
 }
 
 @MainActor
+struct PrivacyButton: View {
+    @ObservedObject var model: Session
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let p = Palette(scheme)
+        let title = model.screenShareMode ? "Показать IP и адреса серверов" : "Скрыть IP и адреса серверов"
+        Button { model.screenShareMode.toggle() } label: {
+            Image(systemName: model.screenShareMode ? "eye.slash.fill" : "eye")
+                .foregroundStyle(model.screenShareMode ? p.blue : p.ink)
+        }
+        .help(title).accessibilityLabel(title)
+        .accessibilityValue(model.screenShareMode ? "Адреса скрыты" : "Адреса видны")
+    }
+}
+
+@MainActor
 struct ProxySwitch: View {
     @ObservedObject var model: Session
     let actions: RouteActions
     var compact = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            if !compact { Text(model.suspended ? "Прокси выключен" : model.assigned.isEmpty ? "Нет маршрутов" : "Прокси включён") }
-            let on = !model.suspended && !model.assigned.isEmpty
-            Button {
-                if on { actions.confirm(.stop) } else { model.setPower(true) }
-            } label: {
-                Capsule().fill(on ? Color(hex: 0x16AC73) : Color.secondary)
-                    .frame(width: 34, height: 20)
-                    .overlay(alignment: on ? .trailing : .leading) {
-                        Circle().fill(.white).shadow(color: .black.opacity(0.2), radius: 1)
-                            .frame(width: 16, height: 16).padding(2)
-                    }
-            }.buttonStyle(.plain).accessibilityLabel("Прокси").accessibilityValue(on ? "Включён" : "Выключен")
+        let on = !model.suspended && !model.assigned.isEmpty
+        HStack(spacing: 9) {
+            if !compact { Text("Прокси").font(.system(size: 13, weight: .medium)) }
+            Toggle("Прокси", isOn: Binding(get: { on }, set: { enabled in
+                guard on != enabled else { return }
+                if enabled { model.setPower(true) } else { actions.confirm(.stop) }
+            }))
+            .labelsHidden().toggleStyle(.switch).tint(.green)
             .disabled(model.demo || model.blocked || model.activity != nil || (!model.suspended && model.assigned.isEmpty))
-            .help(model.suspended ? "Включить прокси" : "Выключить все маршруты")
-        }.font(.system(size: 13, weight: .medium))
+            .help(on ? "Выключить все маршруты" : "Включить прокси")
+        }
     }
 }
 
@@ -122,7 +136,8 @@ struct OperationNotice: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let p = Palette(scheme)
-        if let message = model.error ?? model.activity ?? model.detail {
+        if let rawMessage = model.error ?? model.activity ?? model.detail {
+            let message = PrivacyRedactor.redactFreeText(rawMessage, profiles: model.profiles, hidden: model.screenShareMode)
             let tone = model.error != nil ? p.red : p.blue
             HStack(spacing: 9) {
                 if model.activity != nil { ProgressView().controlSize(.small) }
@@ -133,7 +148,14 @@ struct OperationNotice: View {
                     Button { model.error = nil; model.detail = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel("Закрыть сообщение")
                 }
-            }.foregroundStyle(tone).padding(10).background(tone.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            }
+            .foregroundStyle(tone)
+            .padding(11)
+            .background(tone.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tone.opacity(0.32), lineWidth: 1)
+            }
         }
     }
 }
@@ -142,7 +164,7 @@ struct OperationNotice: View {
 struct Dashboard: View {
     @ObservedObject var model: Session
     let show: (Page) -> Void
-    let addServer: () -> Void
+    let addServer: (ProxyService?) -> Void
     let dismiss: () -> Void
     @State private var route: ProxyService?
     @State private var prompt: RelayPrompt?
@@ -157,43 +179,55 @@ struct Dashboard: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 if route != nil {
-                    Button { route = nil } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Назад")
-                } else { BrandGlyph(size: 28) }
-                Text(route == nil ? "RelayDesk" : "Маршрут").font(.system(size: 17, weight: .semibold))
+                    Button { route = nil } label: { Image(systemName: "chevron.left") }
+                        .accessibilityLabel("Назад")
+                } else { BrandGlyph(size: 27).padding(.trailing, 3) }
+                Text(route == nil ? "RelayDesk" : "Маршрут").font(.system(size: 17, weight: .bold))
                 Spacer()
-                ProxySwitch(model: model, actions: actions, compact: true)
-                Button { show(.settings) } label: { Image(systemName: "slider.horizontal.3") }.help("Настройки")
-                Button(action: dismiss) { Image(systemName: "xmark") }.help("Скрыть панель")
-            }.buttonStyle(.plain).padding(.horizontal, 18).frame(height: 60)
-            Divider()
+                ProxySwitch(model: model, actions: actions, compact: true).padding(.trailing, 7)
+                PrivacyButton(model: model)
+                Button { show(.settings) } label: { Image(systemName: "gearshape") }
+                    .help("Настройки").accessibilityLabel("Настройки")
+                Button(action: dismiss) { Image(systemName: "xmark") }
+                    .help("Скрыть панель").accessibilityLabel("Скрыть панель")
+            }.buttonStyle(ToolbarIconStyle(size: 29)).padding(.horizontal, 18).frame(height: 58)
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 11) {
                     OperationNotice(model: model)
                     if let route {
                         RouteDetail(model: model, service: route, actions: actions, compact: true)
                     } else {
                         Overview(model: model, actions: actions, compact: true)
                     }
-                }.padding(.horizontal, 18).padding(.vertical, 14)
+                }.padding(.horizontal, 15).padding(.bottom, 9)
             }.id(route)
-            Divider()
-            HStack(spacing: 16) {
+            HStack(spacing: 18) {
                 Button { show(.servers) } label: { Label("Серверы", systemImage: "server.rack") }
                 Button { show(.journal(nil)) } label: { Label("Журнал", systemImage: "clock.arrow.circlepath") }
                 Spacer(minLength: 0)
                 Button { show(route.map(Page.route) ?? .overview) } label: {
                     Label("Развернуть", systemImage: "macwindow").foregroundStyle(p.blue)
                 }
-            }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(p.dim)
-                .padding(.horizontal, 18).frame(height: 52).background(p.base)
+            }
+            .buttonStyle(.plain).font(.system(size: 13, weight: .medium))
+            .padding(.horizontal, 17).frame(height: 42)
+            .navigationGlass(Capsule())
+            .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 13)
         }
-        .background(p.panel).foregroundStyle(p.ink).tint(p.blue)
+        .background { LiquidWindowBackdrop(dark: p.dark) }
+        .foregroundStyle(p.ink).tint(p.blue)
         .modifier(ConfirmAction(model: model, prompt: $prompt, actions: actions))
         .onReceive(NotificationCenter.default.publisher(for: StatusPanel.didDismiss)) { _ in
             prompt = nil
             route = nil
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(.white.opacity(p.dark ? 0.19 : 0.68), lineWidth: 0.75)
+                .allowsHitTesting(false)
         }
         .accessibilityIdentifier("relay-dashboard")
     }
@@ -207,17 +241,47 @@ struct Overview: View {
     @Environment(\.colorScheme) private var scheme
     private var p: Palette { Palette(scheme) }
 
+    private var firstRoute: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text("Выберите приложение").font(.system(size: compact ? 16 : 18, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(ProxyService.displayOrder) { service in
+                    if service != ProxyService.displayOrder.first { Divider().padding(.leading, 64) }
+                    Button { actions.addServer(service) } label: {
+                        HStack(spacing: 12) {
+                            ServiceIcon(service: service, size: compact ? 32 : 37)
+                            Text(service.title).font(.system(size: 14, weight: .medium))
+                            Spacer()
+                            Text(service.subtitle).font(.system(size: 12)).monospacedDigit()
+                                .foregroundStyle(p.dim)
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.quiet)
+                        }.padding(.horizontal, 16).frame(height: compact ? 58 : 65).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    .accessibilityLabel("Добавить сервер для \(service.title)")
+                    .accessibilityValue(service.subtitle)
+                }
+            }.surface(p)
+            Text("Один сервер можно использовать для нескольких приложений.")
+                .font(.system(size: 12)).foregroundStyle(p.dim)
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 12 : model.protectionNotice == nil ? 19 : 14) {
+        VStack(alignment: .leading, spacing: compact ? 11 : 16) {
             SummaryPanel(model: model, actions: actions, compact: compact)
             if let notice = model.protectionNotice, model.profiles.active != nil {
-                ProtectionBanner(notice: notice, showSettings: { actions.navigate(.protection) })
+                ProtectionBanner(notice: notice, showSettings: { actions.navigate(.protection(.profile)) })
                     .clipShape(RoundedRectangle(cornerRadius: 10))
             }
-            if !model.profiles.servers.isEmpty {
-                VStack(spacing: compact ? 2 : 12) {
+            if model.profiles.servers.isEmpty && !model.blocked && !model.suspended && model.activity == nil {
+                firstRoute
+            } else if !model.profiles.servers.isEmpty {
+                VStack(spacing: compact ? 8 : 11) {
                     HStack {
-                        Text("Приложения").font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink)
+                        Text("Приложения").font(.system(size: compact ? 16 : 18, weight: .semibold))
+                            .foregroundStyle(p.ink).accessibilityAddTraits(.isHeader)
                         Spacer()
                         if compact {
                             Button(action: model.refresh) { Label("Проверить", systemImage: "arrow.clockwise") }
@@ -228,28 +292,27 @@ struct Overview: View {
                     }.buttonStyle(.plain).foregroundStyle(p.blue)
                     VStack(spacing: 0) {
                         ForEach(ProxyService.displayOrder) { service in
-                            if service != .antigravity { Divider() }
+                            if service != ProxyService.displayOrder.first { Divider().padding(.leading, compact ? 58 : 68) }
                             AppRouteRow(model: model, service: service, actions: actions, compact: compact)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 13))
-                    .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(compact ? Color.clear : p.line).allowsHitTesting(false))
+                    .surface(p, radius: compact ? 17 : 20)
                 }
             }
-            if compact {
+            if compact && !model.profiles.servers.isEmpty {
                 HStack {
                     if model.protectionNotice == nil && model.profiles.active != nil {
-                        Button { actions.navigate(.protection) } label: {
+                        Button { actions.navigate(.protection(.profile)) } label: {
                             Label("Защита Claude включена", systemImage: "checkmark.shield").foregroundStyle(p.green)
                         }.buttonStyle(.plain)
                     }
                     Spacer()
                     LastCheck(model: model)
                 }.font(.system(size: 12))
-            } else if !model.history.events.isEmpty {
+            } else if !compact && !model.history.events.isEmpty && !model.profiles.servers.isEmpty {
                 VStack(spacing: 9) {
                     HStack {
-                        Text("Последние события").font(.system(size: 17, weight: .semibold))
+                        Text("Последние события").font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
                         Spacer()
                         Button { actions.navigate(.journal(nil)) } label: {
                             Text("Весь журнал"); Image(systemName: "chevron.right")
@@ -267,8 +330,11 @@ struct LastCheck: View {
     @ObservedObject var model: Session
     var body: some View {
         if !model.suspended, let date = model.assigned.compactMap({ model.snapshot(for: $0)?.checkedAt }).max() {
-            Text(date, format: .dateTime.hour().minute().second().locale(Locale(identifier: "ru_RU")))
-                .monospacedDigit().foregroundStyle(.secondary).help("Последняя проверка")
+            HStack(spacing: 4) {
+                Text("Проверено")
+                Text(date, format: .dateTime.hour().minute().second().locale(Locale(identifier: "ru_RU")))
+                    .monospacedDigit()
+            }.foregroundStyle(.secondary).accessibilityElement(children: .combine)
         }
     }
 }
@@ -280,12 +346,12 @@ private struct SummaryPanel: View {
     let compact: Bool
     @Environment(\.colorScheme) private var scheme
     private var p: Palette { Palette(scheme) }
-    private var healthy: Bool { model.overallHealth == .connected && model.assigned.count == 3 }
+    private var healthy: Bool { model.overallHealth == .connected && model.assigned.count == ProxyService.displayOrder.count }
     private var problem: ProxyService? { model.blocked || model.suspended ? nil : model.attention }
     private var title: String {
         if model.blocked { return "Профили недоступны" }
         if model.suspended { return "Прокси выключен" }
-        if model.profiles.servers.isEmpty && model.activity == nil { return "Добавьте первый сервер" }
+        if model.profiles.servers.isEmpty && model.activity == nil { return "Первое подключение" }
         if let service = problem {
             if model.changing.contains(service) { return "\(service.title) · переподключение" }
             switch model.issue(for: service) {
@@ -294,43 +360,52 @@ private struct SummaryPanel: View {
             default: return "\(service.title) без связи"
             }
         }
-        if healthy { return compact ? "Все 3 маршрута работают" : "Все маршруты работают" }
+        if healthy { return "Все маршруты работают" }
         if model.overallHealth == .checking { return "Проверяем соединение" }
-        return model.assigned.isEmpty ? "Назначьте сервер" : "Активные маршруты работают"
+        if model.assigned.isEmpty { return "Назначьте сервер" }
+        return model.assigned.count == 1 ? "Маршрут работает" : "Маршруты работают"
     }
     private var hint: String {
         if model.blocked { return "Проверьте сообщение об ошибке." }
         if model.suspended { return "Профили и настройки сохранены." }
-        if model.profiles.servers.isEmpty { return "Подключите VPS по SSH и выберите приложения." }
+        if model.profiles.servers.isEmpty { return "Подключите VPS по SSH или импортируйте ссылку на прокси." }
         if let service = problem {
             return model.issue(for: service)?.hint(service) ?? "Дождитесь проверки сервера."
         }
         if model.overallHealth == .checking { return "Проверяем SSH и исходящий IP." }
+        if model.assigned.isEmpty { return "Выберите сервер для приложения в списке ниже." }
         if !healthy { return "Выберите сервер для остальных приложений." }
-        return "Исходящий IP проверен для каждого приложения."
+        return "Исходящий IP проверен у всех приложений."
     }
     var body: some View {
         let count = model.assigned.filter { model.health(for: $0) == .connected }.count
-        let tone = p.tone(model.overallHealth)
-        let accent = healthy || model.assigned.isEmpty ? p.blue : tone
-        VStack(alignment: .leading, spacing: compact ? 6 : 9) {
-            Label("Подключено \(count) из 3", systemImage: model.overallHealth.icon)
-                .font(.system(size: compact ? 12 : 13, weight: .medium)).foregroundStyle(tone)
-            Text(title).font(.system(size: compact ? 18 : 25, weight: .semibold)).tracking(-0.5)
+        let total = ProxyService.displayOrder.count
+        let state = model.assigned.isEmpty && !model.blocked && !model.suspended ? Health.idle : model.overallHealth
+        let tone = p.tone(state)
+        VStack(alignment: .leading, spacing: compact ? 7 : 8) {
+            HStack(spacing: 7) {
+                Image(systemName: state.icon).font(.system(size: compact ? 13 : 15, weight: .semibold))
+                Text("Подключено \(count) из \(total)").font(.system(size: compact ? 12 : 13, weight: .semibold))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(tone)
+            Text(title).font(.system(size: compact ? 19 : 27, weight: .bold)).tracking(-0.5)
+                .fixedSize(horizontal: false, vertical: true)
             if !compact || !healthy {
-                Text(hint).font(.system(size: 13)).foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+                Text(hint).font(.system(size: compact ? 12 : 13)).foregroundStyle(p.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !model.blocked {
                 if model.suspended {
                     Button("Включить прокси") { model.setPower(true) }
-                        .buttonStyle(.borderedProminent).disabled(model.activity != nil || model.demo)
+                        .buttonStyle(PrimaryGlassButtonStyle()).disabled(model.activity != nil || model.demo)
                 } else if model.profiles.servers.isEmpty {
-                    Button(action: actions.addServer) { Label("Добавить сервер", systemImage: "plus") }
-                        .buttonStyle(.borderedProminent).disabled(model.activity != nil)
+                    Button { actions.addServer(nil) } label: { Label("Добавить сервер", systemImage: "plus") }
+                        .buttonStyle(PrimaryGlassButtonStyle()).disabled(model.activity != nil)
                 } else if let problem {
                     HStack {
                         Button(action: model.refresh) { Label("Проверить снова", systemImage: "arrow.clockwise") }
-                            .buttonStyle(.borderedProminent).disabled(model.refreshing)
+                            .buttonStyle(PrimaryGlassButtonStyle()).disabled(model.refreshing)
                         if let backup = model.reserve(for: problem) {
                             Button("На резерв") { actions.confirm(.reserve(problem, backup.id)) }.buttonStyle(ActionStyle())
                         }
@@ -338,21 +413,15 @@ private struct SummaryPanel: View {
                 }
             }
         }
-        .padding(compact ? 16 : 24)
-        .frame(maxWidth: .infinity, minHeight: compact ? 88 : model.protectionNotice == nil ? 148 : 130, alignment: .leading)
-        .background(alignment: .trailing) {
-            if healthy {
-                GeometryReader { geo in
-                    RouteGlobe(dark: p.dark).equatable()
-                        .frame(width: min(geo.size.width * (compact ? 0.46 : 0.51),
-                                          geo.size.height * 2.64, max(0, geo.size.width - (compact ? 214 : 374))))
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-            }
+        .padding(.trailing, compact || !healthy ? 0 : 120)
+        .padding(.horizontal, compact ? 17 : 24)
+        .padding(.vertical, compact ? 15 : 19)
+        .frame(maxWidth: .infinity, minHeight: compact ? 102 : 155, alignment: .leading)
+        .background {
+            RouteArtwork(dark: p.dark, compact: compact, active: healthy)
+                .equatable()
         }
-        .background(LinearGradient(colors: [accent.opacity(p.dark ? 0.11 : 0.07), accent.opacity(p.dark ? 0.25 : 0.16)],
-                                   startPoint: .leading, endPoint: .trailing))
-        .clipShape(RoundedRectangle(cornerRadius: compact ? 12 : 16))
+        .clipShape(RoundedRectangle(cornerRadius: compact ? 20 : 24, style: .continuous))
     }
 }
 
@@ -371,6 +440,40 @@ struct ServerPicker<Content: View>: View {
     }
 }
 
+struct ServerSearch: View {
+    @Binding var query: String
+    @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    // Never use hidden addresses or login details as a search index.
+    static func matches(_ options: [Profile], query: String) -> [Profile] {
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return options }
+        return options.filter {
+            $0.name.localizedStandardContains(value) || $0.locale?.summary?.localizedStandardContains(value) == true
+        }
+    }
+
+    static var empty: some View {
+        Text("Серверы не найдены").foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity).padding(.vertical, 20)
+    }
+
+    var body: some View {
+        let p = Palette(scheme)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(p.quiet)
+            TextField("Поиск по названию или региону", text: $query)
+                .textFieldStyle(.plain).focused($focused)
+            if !query.isEmpty {
+                Button { query = ""; focused = true } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(p.quiet).accessibilityLabel("Очистить поиск")
+            }
+        }.padding(.horizontal, 12).frame(height: 35).background(p.well, in: Capsule())
+            .overlay { Capsule().strokeBorder(focused ? p.blue : p.line, lineWidth: focused ? 1.5 : 0.5).allowsHitTesting(false) }
+    }
+}
+
 @MainActor
 private struct ServerList: View {
     @ObservedObject var model: Session
@@ -378,6 +481,7 @@ private struct ServerList: View {
     let reserve: Bool
     let actions: RouteActions
     @Binding var prompt: RelayPrompt?
+    @State private var query = ""
     @Environment(\.colorScheme) private var scheme
     private var p: Palette { Palette(scheme) }
 
@@ -385,14 +489,17 @@ private struct ServerList: View {
         let options = reserve ? model.profiles.availableBackups(for: service) :
             model.profiles.servers.filter { $0.supports(service) }
         let selected = reserve ? model.profiles.backupID(for: service) : model.profiles.activeID(for: service)
+        let canSearch = options.count > 4
+        let results = canSearch ? ServerSearch.matches(options, query: query) : options
         VStack(alignment: .leading, spacing: 12) {
             Text(prompt?.title ?? "").font(.system(size: 18, weight: .semibold))
             Text(reserve ? "После минуты сбоя проверим резерв и переключим только этот маршрут." :
                     "Перед переключением проверим соединение и исходящий IP.")
                 .foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+            if canSearch { ServerSearch(query: $query) }
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(options) { server in
+                    ForEach(results) { server in
                         Button {
                             prompt = nil
                             if reserve { model.setBackup(server.id, for: service) }
@@ -403,10 +510,11 @@ private struct ServerList: View {
                                 ServerFlag(server: server)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(server.name).fontWeight(.semibold).lineLimit(1)
-                                    Text(server.egressIP ?? "IP не задан").monospaced().foregroundStyle(p.dim).font(.caption)
+                                    Text(PrivacyRedactor.displayIP(server.egressIP, hidden: model.screenShareMode))
+                                        .monospaced().foregroundStyle(p.dim).font(.caption)
                                 }
                                 Spacer()
-                                if selected == server.id { Image(systemName: "checkmark").foregroundStyle(p.blue) }
+                                if selected == server.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(p.blue).accessibilityLabel("Выбран") }
                                 else if !reserve && model.reserve(for: service)?.id == server.id {
                                     Text("Резерв").foregroundStyle(p.dim)
                                 }
@@ -414,8 +522,9 @@ private struct ServerList: View {
                                 .background(selected == server.id ? p.blue.opacity(0.10) : .clear)
                                 .contentShape(Rectangle())
                         }
-                        if server.id != options.last?.id || reserve { Divider() }
+                        if server.id != results.last?.id || reserve { Divider() }
                     }
+                    if !options.isEmpty && results.isEmpty { ServerSearch.empty }
                     if reserve {
                         Button {
                             prompt = nil
@@ -424,26 +533,29 @@ private struct ServerList: View {
                             HStack {
                                 Text("Без резерва")
                                 Spacer()
-                                if selected == nil { Image(systemName: "checkmark").foregroundStyle(p.blue) }
+                                if selected == nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(p.blue).accessibilityLabel("Выбран") }
                             }.padding(12).contentShape(Rectangle())
                         }
                     } else if options.isEmpty {
                         Text("Для этого приложения ещё нет серверов.").padding(12)
                     }
                 }.buttonStyle(.plain).disabled(!model.available)
-            }.frame(height: CGFloat(min(275, max(52, 54 * options.count + (reserve ? 44 : 0)))))
-                .surface(p)
+            }.frame(height: CGFloat(min(canSearch ? 225 : 275, max(52, 54 * options.count + (reserve ? 44 : 0)))))
+                .background(p.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             HStack {
                 Button {
                     prompt = nil
-                    actions.addServer()
+                    actions.addServer(service)
                 } label: { Label("Добавить сервер", systemImage: "plus") }
                     .buttonStyle(.plain).foregroundStyle(p.blue).disabled(!model.available)
                 Spacer()
-                Button("Отмена") { prompt = nil }.keyboardShortcut(.cancelAction)
+                Button("Отмена") { prompt = nil }.buttonStyle(ActionStyle()).keyboardShortcut(.cancelAction)
             }
-        }.padding(20).frame(maxWidth: 402).background(p.panel, in: RoundedRectangle(cornerRadius: 16))
-            .foregroundStyle(p.ink).shadow(color: .black.opacity(0.14), radius: 16, y: 8)
+        }.padding(21).frame(maxWidth: 402)
+            .background(p.panel, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+            .foregroundStyle(p.ink)
+            .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
     }
 }
 
@@ -460,8 +572,9 @@ private struct AppRouteRow: View {
     private var ready: Bool { state == .connected }
     private var ms: Int? { ready ? model.snapshot(for: service)?.probe.milliseconds : nil }
     private var caption: String {
-        if server == nil { return "Не настроено" }
-        if compact && ready, let name = server?.name { return name + (ms.map { " · \($0) мс" } ?? "") }
+        if compact && ready { return "В сети" }
+        if compact && model.suspended { return "Выключен" }
+        if server == nil { return compact ? "Нет сервера" : "Не настроено" }
         if let issue = model.issue(for: service) {
             switch issue {
             case .unverified, .mismatch: return issue.title
@@ -471,31 +584,52 @@ private struct AppRouteRow: View {
         return state.title
     }
 
+    private var identity: some View {
+        Button { actions.navigate(.route(service)) } label: {
+            HStack(spacing: 11) {
+                ServiceIcon(service: service, size: compact ? 34 : 39)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(service.title).font(.system(size: compact ? 14 : 15, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Circle().fill(ready ? Color(hex: 0x12AC79) : p.tone(state)).frame(width: 6, height: 6)
+                        Text(caption).font(.system(size: 12)).foregroundStyle(p.tone(state))
+                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.lineLimit(1)
+                Spacer(minLength: 0)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).help("\(service.title) · \(caption)")
+    }
+
+    private var chooseServer: some View {
+        ServerPicker(model: model, service: service, actions: actions) {
+            HStack(spacing: 6) {
+                ServerFlag(server: server)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(server?.name ?? "Выбрать").lineLimit(1)
+                            .font(.system(size: compact ? 12 : 13, weight: .medium))
+                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium)).foregroundStyle(p.quiet)
+                    }
+                    if compact, let ms {
+                        Text("\(ms) мс").font(.system(size: 11.5)).monospacedDigit().foregroundStyle(p.dim)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 36)
+            .foregroundStyle(p.ink)
+        }
+        .accessibilityLabel("Сервер для \(service.title)")
+        .accessibilityValue(server?.name ?? "Не выбран")
+        .help(server?.name ?? "Выбрать сервер")
+    }
+
     var body: some View {
         HStack(spacing: compact ? 8 : 13) {
-            Button { actions.navigate(.route(service)) } label: {
-                HStack(spacing: 11) {
-                    ServiceIcon(service: service, size: compact ? 34 : 39)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(service.title).font(.system(size: compact ? 14 : 15, weight: .semibold))
-                        HStack(spacing: 5) {
-                            Circle().fill(ready ? Color(hex: 0x12AC79) : p.tone(state)).frame(width: 6, height: 6)
-                            Text(caption).font(.system(size: 12)).foregroundStyle(ready && compact ? p.dim : p.tone(state))
-                        }
-                    }.lineLimit(1)
-                    Spacer(minLength: 0)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .frame(minWidth: compact ? 100 : 154, maxWidth: compact ? .infinity : 210, alignment: .leading)
+            identity.frame(minWidth: compact ? 133 : 154, maxWidth: .infinity, alignment: .leading)
+            chooseServer.frame(minWidth: compact ? 92 : 133, maxWidth: .infinity, alignment: .leading)
             if !compact {
-                ServerPicker(model: model, service: service, actions: actions) {
-                    HStack(spacing: 6) {
-                        ServerFlag(server: server)
-                        Text(server?.name ?? "Выбрать").lineLimit(1).font(.system(size: 13, weight: .medium))
-                        Image(systemName: "chevron.down").font(.system(size: 10)).foregroundStyle(p.quiet)
-                        Spacer(minLength: 0)
-                    }.foregroundStyle(p.ink)
-                }.frame(minWidth: 133, maxWidth: 200, alignment: .leading).help(server?.name ?? "Выбрать сервер")
                 HStack(spacing: 9) {
                     if let ms {
                         let samples = model.history.latency[service] ?? []
@@ -509,7 +643,7 @@ private struct AppRouteRow: View {
                     } else { Text("—") }
                     Spacer(minLength: 0)
                 }.font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundStyle(p.dim)
-                    .frame(minWidth: 60, maxWidth: 170)
+                    .frame(minWidth: 60, maxWidth: .infinity)
             }
             Button {
                 if ready { model.open(service) }
@@ -518,14 +652,14 @@ private struct AppRouteRow: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(ready ? "Открыть" : model.suspended ? "Включить" : server == nil ? "Настроить" : "Подробнее")
-                    if ready { Image(systemName: "arrow.up.right").font(.system(size: 12)) }
-                }.frame(minWidth: 78).foregroundStyle(p.blue)
-            }.buttonStyle(ActionStyle()).disabled(model.activity != nil || model.blocked)
+                    if ready && !compact { Image(systemName: "arrow.up.right").font(.system(size: 12)) }
+                }.frame(minWidth: compact ? 52 : 78).foregroundStyle(p.blue)
+            }.buttonStyle(ActionStyle(highlighted: true)).fixedSize().disabled(model.activity != nil || model.blocked)
             Button { actions.navigate(.route(service)) } label: {
                 Image(systemName: "chevron.right").foregroundStyle(p.quiet).frame(width: 18, height: 30).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("Маршрут \(service.title)")
         }
-        .padding(.horizontal, compact ? 2 : 18).padding(.vertical, compact ? 13 : model.protectionNotice == nil ? 15 : 12)
-        .background(model.issue(for: service) == nil ? .clear : p.amber.opacity(0.055))
+        .padding(.horizontal, compact ? 12 : 18).padding(.vertical, compact ? 13 : 14)
+        .background(model.issue(for: service) == nil ? .clear : p.amber.opacity(0.07), in: RoundedRectangle(cornerRadius: 15))
     }
 }

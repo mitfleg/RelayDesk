@@ -12,6 +12,7 @@ enum ProtectedGemini {
     private struct DesktopMarker: Codable {
         let pid: Int32
         let launchedAt: Date
+        let proxy: String?
     }
 
     static func verifiedContext(for service: ProxyService = .antigravity) throws -> (proxy: String, profiles: Profiles) {
@@ -19,12 +20,7 @@ enum ProtectedGemini {
         guard let active = db.active(for: service), let expected = active.egressIP, InputRules.ip(expected) else {
             throw RelayError("Для \(service.title) выберите VPS с подтверждённым исходящим IP.")
         }
-        let snap: Snapshot
-        switch service {
-        case .antigravity: snap = Monitor.measureGemini(db)
-        case .bb: snap = Monitor.measureBB(db)
-        case .claude: snap = Monitor.measure(db, Paths())
-        }
+        let snap = Monitor.measure(service, profiles: db, paths: Paths())
         guard snap.health == .connected, GuardVerdict.check(snap, expectedIP: expected) == .allowed else {
             throw RelayError("Маршрут \(service.title) не подтвердил IP выбранного VPS. Запуск остановлен.")
         }
@@ -39,21 +35,15 @@ enum ProtectedGemini {
         guard arguments.isEmpty || arguments.first == "acp" else {
             throw RelayError("Защищённый запуск предназначен для agy acp.")
         }
-        let (proxy, profiles) = try verifiedContext(for: .antigravity)
-        guard FileManager.default.isExecutableFile(atPath: sandbox), let agy = findCLI() else {
-            throw RelayError("Не найден Antigravity CLI или sandbox-exec. Проверьте установку agy.")
+        guard let agy = findCLI() else {
+            throw RelayError("Не найден Antigravity CLI. Проверьте установку agy.")
         }
-        let policy = "(version 1)(allow default)(deny network-outbound)" +
-            "(allow network-outbound (remote tcp \"localhost:\(Ports.gemini)\"))"
-        let env = ClientLaunchConfig.environment(for: .antigravity, proxyURL: proxy,
-                                                 profiles: profiles, includeLocalhostBypass: true)
-        for (key, value) in env { setenv(key, value, 1) }
-        let args = [sandbox, "-p", policy, agy] + (arguments.isEmpty ? ["acp"] : arguments)
-        var pointers = args.map { strdup($0) }
-        pointers.append(nil)
-        let failed = pointers.withUnsafeMutableBufferPointer { execv(sandbox, $0.baseAddress!) }
-        pointers.forEach { free($0) }
-        throw RelayError("macOS не запустила защищённый agy (\(failed)).")
+        let appExecutable = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        let code = ProtectedCommandRunner.run(
+            ["--service", ProxyService.antigravity.rawValue, "--quiet", "--", agy] + (arguments.isEmpty ? ["acp"] : arguments),
+            appExecutable: appExecutable
+        )
+        exit(code)
     }
 
     @MainActor static func openDesktop() async throws {
@@ -88,8 +78,18 @@ enum ProtectedGemini {
     @MainActor private static func openDesktopApp(service: ProxyService, bundleID: String,
                                                   appName: String, markerFile: String,
                                                   proxyOverride: String? = nil) async throws {
-        let (verifiedProxy, profiles) = try verifiedContext(for: service)
-        let proxy = proxyOverride ?? verifiedProxy
+        let binding = try AppBinding.resolve(bundleID, executable: Bundle.main.executablePath ?? "")
+        let selected = binding?.service ?? service
+        if selected != service && ClientRouting.managed("egressProxyUrl", bundleID) as? String == ClientRouting.desktopURL {
+            throw RelayError("Прокси закреплён профилем macOS. Проверьте соответствие маршрута в «Защите».")
+        }
+        let (verifiedProxy, profiles) = try await Task.detached(priority: .userInitiated) {
+            try verifiedContext(for: selected)
+        }.value
+        if let binding, !(await Task.detached(priority: .userInitiated) { binding.endpoint.verifyRoute() }.value) {
+            throw RelayError("Шлюз приложения закрыт. Проверьте правило и IP в «Защите».")
+        }
+        let proxy = binding?.endpoint.proxyURL ?? proxyOverride ?? verifiedProxy
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             throw RelayError("\(appName) не установлен.")
         }
@@ -98,7 +98,8 @@ enum ProtectedGemini {
         if !running.isEmpty {
             let record = try? JSONDecoder().decode(DesktopMarker.self, from: Data(contentsOf: marker))
             if let protected = running.first(where: {
-                $0.processIdentifier == record?.pid && $0.launchDate == record?.launchedAt
+                $0.processIdentifier == record?.pid && $0.launchDate == record?.launchedAt &&
+                (record?.proxy == proxy || (binding == nil && record?.proxy == nil))
             }) {
                 protected.activate(options: [.activateAllWindows])
                 return
@@ -107,12 +108,12 @@ enum ProtectedGemini {
         }
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        config.environment = ClientLaunchConfig.environment(for: service, proxyURL: proxy,
+        config.environment = ClientLaunchConfig.environment(for: selected, proxyURL: proxy,
                                                             profiles: profiles, includeLocalhostBypass: true)
-        config.arguments = ClientLaunchConfig.electronArguments(for: service, proxyURL: proxy, profiles: profiles)
+        config.arguments = ClientLaunchConfig.electronArguments(for: selected, proxyURL: proxy, profiles: profiles)
         let launched = try await NSWorkspace.shared.openApplication(at: appURL, configuration: config)
         if let launchedAt = launched.launchDate {
-            try Run.atomic(JSONEncoder().encode(DesktopMarker(pid: launched.processIdentifier, launchedAt: launchedAt)),
+            try Run.atomic(JSONEncoder().encode(DesktopMarker(pid: launched.processIdentifier, launchedAt: launchedAt, proxy: proxy)),
                            at: marker)
         }
     }

@@ -52,16 +52,18 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var hostPin: String?
     public var services: Set<ProxyService>
     public var locale: ServerLocale?
+    public var upstream: UpstreamConfig?
+    public var isExternalProxy: Bool { upstream != nil }
     public init(id: String = UUID().uuidString, name: String, host: String, username: String,
                 sshPort: Int = 22, egressIP: String? = nil, identityFile: String? = nil, hostPin: String? = nil,
-                services: Set<ProxyService> = [.claude], locale: ServerLocale? = nil) {
+                services: Set<ProxyService> = [.claude], locale: ServerLocale? = nil, upstream: UpstreamConfig? = nil) {
         self.id = id; self.name = name; self.host = host; self.username = username
         self.sshPort = sshPort; self.egressIP = egressIP; self.identityFile = identityFile; self.hostPin = hostPin
-        self.services = services; self.locale = locale
+        self.services = services; self.locale = locale; self.upstream = upstream
     }
     public func supports(_ service: ProxyService) -> Bool { services.contains(service) }
     private enum CodingKeys: String, CodingKey {
-        case id, name, host, username, sshPort, egressIP, identityFile, hostPin, services, use, locale
+        case id, name, host, username, sshPort, egressIP, identityFile, hostPin, services, use, locale, upstream
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -74,6 +76,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         identityFile = try c.decodeIfPresent(String.self, forKey: .identityFile)
         hostPin = try c.decodeIfPresent(String.self, forKey: .hostPin)
         locale = try c.decodeIfPresent(ServerLocale.self, forKey: .locale)
+        upstream = try c.decodeIfPresent(UpstreamConfig.self, forKey: .upstream)
         if let decodedServices = try c.decodeIfPresent(Set<ProxyService>.self, forKey: .services) {
             services = decodedServices
         } else if let legacyUse = try c.decodeIfPresent(LegacyServerUse.self, forKey: .use) {
@@ -93,6 +96,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(identityFile, forKey: .identityFile)
         try c.encodeIfPresent(hostPin, forKey: .hostPin)
         try c.encodeIfPresent(locale, forKey: .locale)
+        try c.encodeIfPresent(upstream, forKey: .upstream)
         let sorted = ProxyService.allCases.filter { services.contains($0) }
         try c.encode(sorted, forKey: .services)
     }
@@ -105,6 +109,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         && (egressIP == nil || InputRules.ip(egressIP!)) && (hostPin == nil || HostKey.validBlob(hostPin!))
         && (identityFile == nil || (identityFile!.hasPrefix("/") && !identityFile!.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)))
         && (locale?.valid ?? true)
+        && (upstream?.valid ?? true)
     }
 }
 

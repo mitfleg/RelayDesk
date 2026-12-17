@@ -150,19 +150,26 @@ public struct PrivacySettings: Codable, Equatable, Sendable {
     public var disableClaudeTelemetry: Bool
     public var overrideUserAgent: Bool
     public var customUserAgent: String?
+    public var extraProtectedGroups: Set<AIDomainGroup>
+    public var customProtectedDomains: [String]
 
     public init(syncServerLocale: Bool = true, protectWebRTC: Bool = true,
                 disableClaudeTelemetry: Bool = true, overrideUserAgent: Bool = true,
-                customUserAgent: String? = nil) {
+                customUserAgent: String? = nil,
+                extraProtectedGroups: Set<AIDomainGroup> = [],
+                customProtectedDomains: [String] = []) {
         self.syncServerLocale = syncServerLocale
         self.protectWebRTC = protectWebRTC
         self.disableClaudeTelemetry = disableClaudeTelemetry
         self.overrideUserAgent = overrideUserAgent
         self.customUserAgent = customUserAgent
+        self.extraProtectedGroups = extraProtectedGroups
+        self.customProtectedDomains = customProtectedDomains
     }
 
     private enum CodingKeys: String, CodingKey {
         case syncServerLocale, protectWebRTC, disableClaudeTelemetry, overrideUserAgent, customUserAgent
+        case extraProtectedGroups, customProtectedDomains
     }
 
     public init(from decoder: Decoder) throws {
@@ -172,6 +179,12 @@ public struct PrivacySettings: Codable, Equatable, Sendable {
         disableClaudeTelemetry = try c.decodeIfPresent(Bool.self, forKey: .disableClaudeTelemetry) ?? true
         overrideUserAgent = try c.decodeIfPresent(Bool.self, forKey: .overrideUserAgent) ?? true
         customUserAgent = try c.decodeIfPresent(String.self, forKey: .customUserAgent)
+        extraProtectedGroups = try c.decodeIfPresent(Set<AIDomainGroup>.self, forKey: .extraProtectedGroups) ?? []
+        customProtectedDomains = try c.decodeIfPresent([String].self, forKey: .customProtectedDomains) ?? []
+    }
+
+    public var protectedDomains: [String] {
+        AIDomainSet.allDomains(groups: extraProtectedGroups, custom: customProtectedDomains)
     }
 
     public var effectiveUserAgent: String? {
@@ -184,9 +197,14 @@ public struct PrivacySettings: Codable, Equatable, Sendable {
     }
 
     public var valid: Bool {
-        guard let customUserAgent else { return true }
-        let trimmed = customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || InputRules.userAgent(trimmed)
+        let validUA: Bool
+        if let customUserAgent {
+            let trimmed = customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+            validUA = trimmed.isEmpty || InputRules.userAgent(trimmed)
+        } else {
+            validUA = true
+        }
+        return validUA && customProtectedDomains.allSatisfy { InputRules.host($0) && !InputRules.ip($0) }
     }
 }
 
@@ -205,6 +223,7 @@ public enum ClientLaunchConfig {
         let bypass = includeLocalhostBypass ? "localhost,127.0.0.1,::1" : ""
         values["NO_PROXY"] = bypass
         values["no_proxy"] = bypass
+        values["NODE_USE_ENV_PROXY"] = "1"
 
         let privacy = profiles.privacy
         if privacy.syncServerLocale, let locale = profiles.active(for: service)?.locale, locale.valid {

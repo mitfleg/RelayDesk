@@ -21,6 +21,14 @@ public struct Snapshot: Sendable {
 }
 
 public enum Monitor {
+    public static func measure(_ service: ProxyService, profiles: Profiles, paths: Paths) -> Snapshot {
+        switch service {
+        case .claude: return measure(profiles, paths)
+        case .antigravity: return measureGemini(profiles)
+        case .bb: return measureBB(profiles)
+        }
+    }
+
     public static func measure(_ db: Profiles, _ paths: Paths) -> Snapshot {
         let agent = Launchd().running(paths.label(db.legacyTunnel == true))
         let listener = Run.call("/usr/bin/nc", ["-z", "-G", "1", "127.0.0.1", String(Ports.local)], timeout: 2).ok

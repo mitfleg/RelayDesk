@@ -67,106 +67,208 @@ struct ServerFlag: View {
 
 struct ResponseGraph: View {
     let samples: [Int]
+    private var summary: String {
+        guard let low = samples.min(), let high = samples.max() else { return "Нет измерений" }
+        return "Время отклика за последние \(samples.count) проверок от \(low) до \(high) мс"
+    }
     var body: some View {
         Canvas { context, size in
             guard samples.count > 1, let low = samples.min(), let high = samples.max() else { return }
             let height = CGFloat(max(12, high - low))
             let midpoint = CGFloat(high + low) / 2
             var path = Path()
+            var previous = CGPoint.zero
+            let step = (size.width - 3) / CGFloat(samples.count - 1)
             for (i, sample) in samples.enumerated() {
-                let x = CGFloat(i) / CGFloat(samples.count - 1) * size.width
+                let x = 1 + CGFloat(i) * step
                 let y = size.height * (0.5 - (CGFloat(sample) - midpoint) / height * 0.8)
-                if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
-                else { path.addLine(to: CGPoint(x: x, y: y)) }
+                let point = CGPoint(x: x, y: y)
+                if i == 0 { path.move(to: point) }
+                else {
+                    path.addCurve(to: point, control1: CGPoint(x: previous.x + step * 0.38, y: previous.y),
+                                  control2: CGPoint(x: x - step * 0.38, y: y))
+                }
+                previous = point
             }
             let color = Color(hex: 0x14AF80)
-            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-            path.addLine(to: CGPoint(x: size.width, y: size.height))
-            path.addLine(to: CGPoint(x: 0, y: size.height))
-            context.fill(path, with: .linearGradient(Gradient(colors: [color.opacity(0.2), .clear]),
+            var area = path
+            area.addLine(to: CGPoint(x: previous.x, y: size.height))
+            area.addLine(to: CGPoint(x: 1, y: size.height))
+            context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.22), color.opacity(0)]),
                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+            context.fill(Path(ellipseIn: CGRect(x: previous.x - 1.8, y: previous.y - 1.8, width: 3.6, height: 3.6)),
+                         with: .color(color))
         }.frame(width: 64, height: 21)
-        .help("Время отклика прокси за последние \(samples.count) проверок")
-        .accessibilityHidden(true)
+        .help(summary)
+        .accessibilityLabel(summary)
     }
 }
 
-struct RouteGlobe: View, Equatable {
+/// Three refracting curves. Draw at the actual window resolution and leave
+/// the leading area quiet for the live route summary.
+struct RouteArtwork: View, Equatable {
     let dark: Bool
-    var body: some View {
-        Canvas { ctx, size in
-            let r = size.height * 1.37
-            let center = CGPoint(x: size.width - 0.8 * r, y: r + size.height * 0.15)
-            ctx.translateBy(x: center.x, y: center.y)
-            let orb = Path(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
-            let colors = dark ? [Color(hex: 0x5084CB), Color(hex: 0x183E73)] :
-                                [Color(hex: 0xF8FBFF), Color(hex: 0x91BEFE)]
-            ctx.fill(orb, with: .radialGradient(Gradient(colors: colors), center: CGPoint(x: -0.3*r, y: -r),
-                                                startRadius: 0, endRadius: 1.45*r))
-            ctx.stroke(orb, with: .color(.white.opacity(0.45)), lineWidth: 1)
-            var texture = ctx
-            texture.clip(to: orb)
-            var dots = Path()
-            for y in stride(from: -r + 2, to: size.height - center.y, by: 3.9) {
-                let radius = sqrt(max(0, r*r - y*y))
-                let count = max(1, Int(radius * .pi / 4))
-                for i in 0..<count {
-                    let lon = (CGFloat(i) / CGFloat(count) - 0.5) * .pi
-                    let v = 100 + asin(y / r) * 61
-                    let u = 51 + lon * 33
-                    let point = CGPoint(x: u + sin(v * 0.62) * 1.3, y: v + sin(u * 0.75))
-                    guard Self.land.contains(point) else { continue }
-                    let d = 0.85 + 0.5*cos(lon)
-                    dots.addEllipse(in: CGRect(x: radius*sin(lon)-d, y: y-d, width: 2*d, height: 2*d))
-                }
-            }
-            texture.fill(dots, with: .color(Color(hex: dark ? 0x74AEFF : 0x387CE0).opacity(0.65)))
-            var grid = Path()
-            for i in -4...4 {
-                let x = CGFloat(i) * r * 0.326
-                grid.move(to: CGPoint(x: 0, y: -r))
-                grid.addCurve(to: CGPoint(x: 0, y: r), control1: CGPoint(x: x, y: -r*0.67), control2: CGPoint(x: x, y: r*0.67))
-            }
-            for i in 1...4 {
-                let y = -r + CGFloat(i)*r*0.18
-                grid.addEllipse(in: CGRect(x: -r, y: y-18, width: r*2, height: 36))
-            }
-            texture.stroke(grid, with: .color(.white.opacity(dark ? 0.18 : 0.55)), lineWidth: 0.65)
-            let nodes = [(-0.80,-0.49),(-0.37,-0.76),(0.33,-0.60),(0.70,-0.47),(-0.15,-0.36)]
-                .map { CGPoint(x: r * $0.0, y: r * $0.1) }
-            let blue = Color(hex: dark ? 0x8FC5FF : 0x337AF0)
-            for (a,b,x,y) in [(0,1,-0.75,-1.01),(1,2,-0.017,-1.37),(2,3,0.67,-0.94),(2,4,0.05,-0.76),(1,4,-0.17,-0.70)] {
-                var path = Path()
-                path.move(to: nodes[a])
-                path.addQuadCurve(to: nodes[b], control: CGPoint(x: r*x, y: r*y))
-                ctx.stroke(path, with: .color(blue), lineWidth: 1.55)
-            }
-            for pt in nodes {
-                let pin = Path(ellipseIn: CGRect(x: pt.x-4.5, y: pt.y-4.5, width: 9, height: 9))
-                ctx.stroke(pin, with: .color(blue.opacity(0.17)), lineWidth: 9)
-                ctx.fill(pin, with: .color(Color(hex: 0x2576EF)))
-                ctx.stroke(pin, with: .color(.white), lineWidth: 2)
-            }
-        }
-        .mask(LinearGradient(stops: [.init(color: .clear, location: 0.03), .init(color: .black, location: 0.49)],
-                             startPoint: .leading, endPoint: .trailing))
-        .allowsHitTesting(false).accessibilityHidden(true)
+    let compact: Bool
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.dark == rhs.dark && lhs.compact == rhs.compact && lhs.active == rhs.active
     }
 
-    // Decorative silhouettes, independent of server locations.
-    private static let land: CGPath = {
-        let p = CGMutablePath()
-        let regions: [[Int]] = [
-            [8,16,13,7,28,8,31,16,24,20,20,30,16,31,10,23,5,22],
-            [27,35,32,32,37,39,34,46,27,44],[33,27,37,22,38,25,36,29],[36,35,42,28,44,31,40,38,38,39],
-            [40,26,44,20,49,14,54,13,55,18,51,24,51,29,47,30,46,26,45,21],
-            [30,50,32,46,39,46,42,39,36,39,40,34,46,32,49,36,51,32,55,24,60,17,64,16,70,11,76,16,83,16,88,20,91,19,96,24,110,18,102,46,85,48,82,59,74,61,73,66,66,60,66,56,60,51,59,45,52,44,51,48,55,49,59,51,57,56,50,54,47,49,44,46,43,50,47,55,45,57,40,50,39,46,36,47,37,51,35,54,29,54],
-            [29,59,34,56,40,56,42,58,48,57,56,60,61,67,70,70,65,75,58,78,57,86,53,89,50,99,39,98,37,87,33,80,25,79,21,73,23,65]
-        ]
-        for coords in regions {
-            p.addLines(between: stride(from: 0, to: coords.count, by: 2).map { CGPoint(x: coords[$0], y: coords[$0+1]) })
-            p.closeSubpath()
+    var body: some View {
+        let base = Color(hex: dark ? 0x1B2B46 : 0xE0EEFF)
+        ZStack {
+            base
+            Canvas { context, size in
+                guard size.width > 0, size.height > 0 else { return }
+                context.scaleBy(x: size.width / 500, y: size.height / 180)
+                Self.paint(&context, dark: dark)
+            }
+            .mask(LinearGradient(stops: [
+                .init(color: .clear, location: active ? 0.24 : 0.40),
+                .init(color: .black.opacity(0.14), location: compact || !active ? 0.63 : 0.52),
+                .init(color: .black, location: compact ? 0.85 : 0.75)
+            ], startPoint: .leading, endPoint: .trailing))
+            .saturation(active ? 1 : 0.53)
+            .opacity(active ? 1 : (compact ? 0.22 : 0.42))
+            if active {
+                GeometryReader { proxy in
+                    let size = proxy.size
+                    let diameter = min(size.height * (compact ? 0.68 : 0.79), size.width * 0.17)
+                    let center = CGPoint(x: size.width * (compact ? 0.82 : 0.80), y: size.height * 0.50)
+                    Canvas { ctx, _ in
+                        Self.orb(&ctx, center: center, diameter: diameter, size: size, dark: dark)
+                    }
+                    .offset(y: hovered && !reduceMotion ? -3 : 0)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.42), value: hovered)
+                }
+            }
         }
-        return p
-    }()
+        .overlay {
+            RoundedRectangle(cornerRadius: compact ? 20 : 24, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.17 : 0.9), .clear, .white.opacity(0.38)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+        }
+        .onHover { hovered = $0 }
+        .accessibilityHidden(true)
+    }
+
+    private static func orb(_ ctx: inout GraphicsContext, center: CGPoint, diameter: CGFloat,
+                            size: CGSize, dark: Bool) {
+        guard diameter > 0 else { return }
+        let r = diameter / 2
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: center.x + x * r, y: center.y + y * r)
+        }
+        func disc(_ center: CGPoint, _ radius: CGFloat) -> Path {
+            Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                    width: radius * 2, height: radius * 2))
+        }
+        let globe = disc(center, r)
+        let navy = Color(hex: 0x071458)
+        let ice = Color(hex: 0xBAFFFF)
+        let rim = Gradient(colors: [.white, ice.opacity(0.32), .white.opacity(0.42), .white])
+        let axis = GraphicsContext.Shading.linearGradient(rim, startPoint: pt(-0.6, -0.8), endPoint: pt(0.55, 0.82))
+        // The far half of the orbit is occluded by the glass lens.
+        var arc = Path()
+        arc.move(to: pt(-1.56, 0.63))
+        arc.addCurve(to: pt(1.56, -0.63), control1: pt(-1.85, -0.02), control2: pt(1.33, -1.38))
+        ctx.stroke(arc, with: .color(.white.opacity(0.52)), lineWidth: 1)
+        ctx.drawLayer { shadow in
+            shadow.addFilter(.shadow(color: navy.opacity(0.45), radius: 12, x: 0, y: 7))
+            shadow.fill(globe, with: .color(navy.opacity(0.8)))
+        }
+        var lens = ctx
+        lens.clip(to: globe)
+        lens.translateBy(x: center.x, y: center.y)
+        lens.scaleBy(x: 1.32, y: 1.18)
+        lens.translateBy(x: -center.x, y: -center.y + 0.22 * r)
+        lens.scaleBy(x: size.width / 500, y: size.height / 180)
+        paint(&lens, dark: dark)
+        ctx.fill(globe, with: .linearGradient(Gradient(colors: [ice.opacity(0.14), .white.opacity(0.28), .clear]),
+                                              startPoint: pt(0, -1), endPoint: pt(0.45, 0.42)))
+        ctx.fill(globe, with: .radialGradient(Gradient(stops: [
+            .init(color: .white.opacity(0.07), location: 0),
+            .init(color: .clear, location: 0.58),
+            .init(color: navy.opacity(0.24), location: 0.84),
+            .init(color: ice.opacity(0.42), location: 0.966),
+            .init(color: .white.opacity(0.76), location: 1)
+        ]), center: center, startRadius: 0, endRadius: r))
+        ctx.fill(globe, with: .radialGradient(Gradient(colors: [.white.opacity(0.98), .white.opacity(0.21), .clear]),
+                                              center: pt(-0.43, -0.75), startRadius: 0, endRadius: r * 0.74))
+        ctx.stroke(globe, with: axis, lineWidth: 1.1)
+        var reflection = Path()
+        reflection.addArc(center: center, radius: r * 0.92, startAngle: .degrees(215), endAngle: .degrees(282), clockwise: false)
+        ctx.stroke(reflection, with: .linearGradient(Gradient(colors: [.clear, .white, .clear]),
+                                                    startPoint: pt(-0.8, -0.6), endPoint: pt(0.20, -0.6)), lineWidth: 2)
+        var near = Path()
+        near.move(to: pt(-1.56, 0.63))
+        near.addCurve(to: pt(1.56, -0.63), control1: pt(-1.31, 1.36), control2: pt(1.83, 0.04))
+        ctx.stroke(near, with: .color(.white.opacity(0.85)), lineWidth: 1.3)
+        for (x, y, scale) in [(-1.36, 0.80, 0.075), (0.59, 0.32, 0.095), (1.15, -0.81, 0.055)] {
+            let point = pt(x, y)
+            let bead = disc(point, r * scale)
+            ctx.fill(disc(point, r * scale * 2.6), with: .radialGradient(Gradient(colors: [.white, .white.opacity(0)]),
+                                                                       center: point, startRadius: 0, endRadius: r * scale * 2.6))
+            ctx.fill(bead, with: .linearGradient(Gradient(colors: [.white, ice, Color(hex: 0x6192FF)]),
+                                                startPoint: pt(x, y - scale), endPoint: pt(x, y + scale)))
+            ctx.stroke(bead, with: .color(.white), lineWidth: 0.8)
+        }
+    }
+
+    private static func paint(_ ctx: inout GraphicsContext, dark: Bool) {
+        typealias Point = CGPoint
+        let extent = Path(CGRect(x: 0, y: 0, width: 500, height: 180))
+        let colors: [UInt32] = dark ? [0x181F50, 0x424DD7, 0x619BE9, 0x9DEDFF] :
+                                     [0xAED0FF, 0x8CA2FF, 0x87DAFF, 0xD7F8FF]
+        ctx.fill(extent, with: .linearGradient(Gradient(colors: colors.map { Color(hex: $0) }),
+                                                startPoint: Point(x: 300, y: 165), endPoint: Point(x: 490, y: -18)))
+        let violet = Color(hex: dark ? 0x9F79FC : 0xD0ACFF)
+        ctx.fill(extent, with: .radialGradient(Gradient(colors: [violet, violet.opacity(0)]),
+                                                center: Point(x: 315, y: -25), startRadius: 0, endRadius: 138))
+
+        // A narrow white edge, then a band of reflected light on the inside of each fold.
+        func fold(_ path: Path, _ colors: [UInt32], from start: Point, to end: Point, glow: Color) {
+            var fill = path
+            fill.addLine(to: Point(x: 530, y: 260))
+            fill.addLine(to: Point(x: 0, y: 260))
+            fill.closeSubpath()
+            var inner = ctx
+            inner.clip(to: fill)
+            inner.fill(extent, with: .linearGradient(Gradient(colors: colors.map { Color(hex: $0) }),
+                                                     startPoint: start, endPoint: end))
+            inner.drawLayer { light in
+                light.addFilter(.blur(radius: 8))
+                light.stroke(path, with: .color(glow.opacity(0.82)), lineWidth: 22)
+            }
+            inner.stroke(path, with: .color(glow.opacity(0.20)), lineWidth: 7)
+            ctx.stroke(path, with: .linearGradient(Gradient(colors: [.white.opacity(0.08), .white, .white.opacity(0.24), .white]),
+                                                  startPoint: Point(x: 240, y: 0), endPoint: Point(x: 510, y: 0)),
+                       lineWidth: 1.4)
+        }
+
+        var ridge = Path()
+        ridge.move(to: Point(x: 0, y: 185))
+        ridge.addCurve(to: Point(x: 310, y: 63), control1: Point(x: 191, y: 221), control2: Point(x: 211, y: 29))
+        ridge.addCurve(to: Point(x: 530, y: -73), control1: Point(x: 425, y: 102), control2: Point(x: 388, y: 11))
+        fold(ridge, [0x346AF6, 0x5240D5, 0x6783FF, 0x53DFEB], from: Point(x: 289, y: 88),
+             to: Point(x: 443, y: 1), glow: Color(hex: 0xBAF8FF))
+
+        var swell = Path()
+        swell.move(to: Point(x: 0, y: 195))
+        swell.addCurve(to: Point(x: 340, y: 102), control1: Point(x: 190, y: 135), control2: Point(x: 233, y: 218))
+        swell.addCurve(to: Point(x: 530, y: 4), control1: Point(x: 420, y: 13), control2: Point(x: 474, y: 50))
+        fold(swell, [0x75DCFF, 0x368BFB, 0x0F45D9, 0x191D95, 0xAA87FD], from: Point(x: 382, y: 48),
+             to: Point(x: 492, y: 170), glow: Color(hex: 0x93FCFF))
+
+        var lip = Path()
+        lip.move(to: Point(x: 0, y: 215))
+        lip.addCurve(to: Point(x: 342, y: 147), control1: Point(x: 217, y: 233), control2: Point(x: 208, y: 91))
+        lip.addCurve(to: Point(x: 530, y: 72), control1: Point(x: 450, y: 192), control2: Point(x: 427, y: 87))
+        fold(lip, [0x0B53D5, 0x6355E8, 0xB5A5FF, 0x68BFFC, 0x253DB6], from: Point(x: 264, y: 114),
+             to: Point(x: 504, y: 187), glow: Color(hex: 0xEDDCFF))
+    }
 }

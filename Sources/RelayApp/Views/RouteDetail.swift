@@ -29,7 +29,7 @@ struct RouteDetail: View {
                     Button(action: model.refresh) { Label("Проверить", systemImage: "arrow.clockwise") }
                         .buttonStyle(ActionStyle()).disabled(!model.available || model.refreshing)
                     if health == .connected {
-                        Button("Открыть") { model.open(service) }.buttonStyle(.borderedProminent).disabled(!model.available)
+                        Button("Открыть") { model.open(service) }.buttonStyle(PrimaryGlassButtonStyle()).disabled(!model.available)
                     }
                 }
             }
@@ -79,7 +79,8 @@ struct RouteDetail: View {
                     indicator("HTTPS CONNECT", sample?.listener == true ? sample?.probe.proxyResponded : nil,
                               "Прокси отвечает", "Не прошёл")
                     Divider()
-                    indicator("Исходящий IP", ipMatch, sample?.probe.ip ?? "—", sample?.probe.ip ?? "Не подтверждён")
+                    let ipDisplay = PrivacyRedactor.displayIP(sample?.probe.ip, hidden: model.screenShareMode)
+                    indicator("Исходящий IP", ipMatch, ipDisplay, sample?.probe.ip != nil ? ipDisplay : "Не подтверждён")
                     if let reach = sample?.sshReachable {
                         Divider()
                         indicator("SSH-порт VPS", reach, "Доступен", "Недоступен")
@@ -89,7 +90,7 @@ struct RouteDetail: View {
                     HStack {
                         Text(sample.checkedAt, style: .time)
                         if let ms = sample.probe.milliseconds { Text("· \(ms) мс") }
-                        Text(sample.probe.detail).lineLimit(2)
+                        Text(PrivacyRedactor.redactFreeText(sample.probe.detail, profiles: model.profiles, hidden: model.screenShareMode)).lineLimit(2)
                     }.font(.caption).foregroundStyle(p.dim)
                 }
                 Text("Проверка маршрута не отправляет запросов к модели.").font(.caption).foregroundStyle(p.dim)
@@ -106,7 +107,7 @@ struct RouteDetail: View {
                             indicator("Служба PAC", routes.pacAgent, "Работает", "Не обнаружена")
                             indicator("PAC для Wi-Fi", routes.wifiPAC, "Настроен", "Не обнаружен")
                             indicator("Системный PAC", routes.pacEffective, "Виден в macOS", "Не виден")
-                            Button("Проверить защиту клиентов") { actions.navigate(.protection) }
+                            Button("Проверить защиту клиентов") { actions.navigate(.protection(.profile)) }
                         }
                     }
                 }
@@ -128,7 +129,10 @@ struct RouteDetail: View {
                     Text(target?.name ?? "Выбрать сервер").fontWeight(.semibold).lineLimit(1)
                     HStack(spacing: 4) {
                         Text(reserve ? "Резервный" : "Основной")
-                        if let ip = target?.egressIP { Text("· " + ip).monospaced().lineLimit(1).truncationMode(.middle) }
+                        if let ip = target?.egressIP {
+                            Text("· " + PrivacyRedactor.displayIP(ip, hidden: model.screenShareMode))
+                                .monospaced().lineLimit(1).truncationMode(.middle)
+                        }
                     }.font(.caption).foregroundStyle(p.dim)
                 }
                 Spacer(minLength: 0)
@@ -170,7 +174,7 @@ struct EventList: View {
         VStack(spacing: 0) {
             ForEach(events) { event in
                 let (symbol, tint) = style(event.kind)
-                if event.id != events.first?.id { Divider() }
+                if event.id != events.first?.id { Divider().padding(.leading, 48) }
                 HStack(spacing: 11) {
                     Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(tint)
                         .frame(width: 27, height: 27).background(tint.opacity(0.10), in: Circle())
@@ -178,11 +182,12 @@ struct EventList: View {
                     Spacer()
                     Text(event.date, format: .dateTime.hour().minute().second().locale(Locale(identifier: "ru_RU")))
                         .monospacedDigit().foregroundStyle(.secondary).font(.system(size: 12))
-                }.frame(minHeight: 44)
+                }.padding(.horizontal, 15).frame(minHeight: 41)
             }
             if events.isEmpty {
-                Text("За этот сеанс событий пока нет.").foregroundStyle(.secondary).padding(.vertical, 30)
+                Text("За этот сеанс событий пока нет.").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 30)
             }
-        }
+        }.surface(Palette(scheme))
     }
 }

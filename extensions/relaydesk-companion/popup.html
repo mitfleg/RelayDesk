@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>RelayDesk Companion</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="domains.js"></script>
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img src="icons/icon-128.png" width="36" height="36" alt="">
+    <div class="brand">RelayDesk <small id="bridge-sub">Проверяем связь с Mac…</small></div>
+    <button id="refresh-btn" class="glass" aria-label="Обновить статус" title="Обновить статус">
+      <svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 0 7.6 5.5M12 1l3.5 3.5L12 8"/></svg>
+    </button>
+  </header>
+  <main>
+    <section id="hero-card" class="hero" aria-live="polite">
+      <svg class="art" viewBox="0 0 360 146" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="swell" x2=".87" y2=".6">
+            <stop stop-color="#4951ca" stop-opacity="0"/><stop offset=".55" stop-color="#6881ff"/>
+            <stop offset=".94" stop-color="#63effc"/>
+          </linearGradient>
+          <linearGradient id="wave" x2=".3" y2="1">
+            <stop stop-color="#84f3ff"/><stop offset=".42" stop-color="#2073ff"/><stop offset="1" stop-color="#422eba"/>
+          </linearGradient>
+          <radialGradient id="glass" cx=".38" cy=".31" r=".72">
+            <stop stop-color="#fff" stop-opacity=".36"/><stop offset=".51" stop-color="#b4dbff" stop-opacity=".31"/>
+            <stop offset=".76" stop-color="#192583" stop-opacity=".37"/><stop offset=".9" stop-color="#b9f0ff" stop-opacity=".76"/>
+            <stop offset="1" stop-color="#fff"/>
+          </radialGradient>
+          <radialGradient id="glint"><stop stop-color="white"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+        </defs>
+        <path d="M88 127C178 115 174 33 248 47S324 7 366 -12V152H88Z" fill="url(#swell)"/>
+        <path d="M92 148C214 139 242 32 365 24V150Z" fill="url(#wave)" stroke="#c7f7ff" stroke-width=".8"/>
+        <path d="M135 152C226 113 249 143 304 84Q348 48 372 53V152Z" fill="url(#swell)" stroke="#d2eaff"/>
+        <g transform="rotate(-28 289 56)">
+          <ellipse cx="289" cy="56" rx="59" ry="19" stroke="#ddfcff" fill="none"/>
+          <circle cx="289" cy="56" r="36" fill="url(#glass)" stroke="#effaff" stroke-width="1.2"/>
+          <ellipse cx="286" cy="29" rx="14" ry="6" fill="url(#glint)"/>
+          <path d="M230 56a59 19 0 0 0 118 0" stroke="white" fill="none" stroke-width="1.2"/>
+          <circle cx="300" cy="74.5" r="10" fill="url(#glint)"/><circle cx="300" cy="74.5" r="3" fill="white"/>
+          <circle cx="245" cy="69" r="2.3" fill="white"/>
+        </g>
+      </svg>
+      <div class="kicker"><i class="dot"></i><span id="hero-label">Проверка</span></div>
+      <h1 id="hero-title">Проверяем маршрут</h1>
+      <p id="hero-desc">Получаем данные от RelayDesk.</p>
+      <div id="routes-strip" hidden>
+        <span id="route-antigravity"><i class="dot"></i>Antigravity</span>
+        <span id="route-claude"><i class="dot"></i>Claude</span>
+        <span id="route-bb"><i class="dot"></i>BB</span>
+      </div>
+    </section>
+    <section class="card tab">
+      <div class="info">
+        <span class="muted">Текущая вкладка</span>
+        <strong id="tab-host">—</strong>
+        <small id="tab-status">Проверяем сайт…</small>
+      </div>
+      <div id="tab-action"></div>
+    </section>
+    <section class="card options" aria-label="Параметры браузера">
+      <label>
+        <span><strong>Ограничить WebRTC</strong><small id="webrtc-hint">Отключить прямой UDP для WebRTC</small></span>
+        <input type="checkbox" role="switch" id="webrtc-toggle" disabled>
+      </label>
+      <label>
+        <span><strong>Пауза без RelayDesk</strong><small>Останавливать запросы к сайтам из списка, если Mac не отвечает</small></span>
+        <input type="checkbox" role="switch" id="fail-closed" disabled>
+      </label>
+    </section>
+    <details class="card">
+      <summary>
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.3" ry="9.5"/><path d="M3 12h18"/></svg>
+        Сайты с автопаузой <span id="domains-summary"></span>
+        <svg class="arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+      </summary>
+      <div class="sites">
+        <form id="domain-form">
+          <input type="text" aria-label="Добавить домены" id="custom-domains" placeholder="example.com" spellcheck="false" autocomplete="off">
+          <button id="save-domains" class="primary" type="submit">Добавить</button>
+        </form>
+        <small id="domain-help" role="status">Введите домены через запятую. Пауза действует и на поддомены.</small>
+        <div id="domains-chips"></div>
+      </div>
+    </details>
+    <small id="message" role="alert" hidden></small>
+  </main>
+</body>
+</html>

@@ -29,7 +29,8 @@ public struct TunnelRecoveryPolicy {
             self = Self()
             profile = active
         }
-        guard networkAvailable, active?.hostPin != nil, active?.identityFile != nil, active?.egressIP != nil,
+        guard networkAvailable, (active?.isExternalProxy == true || (active?.hostPin != nil && active?.identityFile != nil)),
+              active?.egressIP != nil,
               Self.needsRecovery(snapshot) else {
             clearFailure()
             return false

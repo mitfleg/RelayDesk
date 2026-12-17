@@ -7,7 +7,8 @@ let package = Package(
     products: [.executable(name: "RelayDesk", targets: ["RelayApp"])],
     targets: [
         .target(name: "RelayCore", resources: [.process("Proxy/Scripts")]),
-        .executableTarget(name: "RelayApp", dependencies: ["RelayCore"]),
+        .executableTarget(name: "RelayApp", dependencies: ["RelayCore"],
+                          resources: [.copy("Resources/RelayDesk.png")]),
         .testTarget(name: "RelayCoreTests", dependencies: ["RelayCore"]),
         .testTarget(name: "RelayAppTests", dependencies: ["RelayApp"]),
     ]

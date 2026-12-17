@@ -8,7 +8,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/mitfleg/RelayDesk/releases/latest"><strong>Download for macOS</strong></a> ·
-  <a href="#whats-new-in-252">New in 2.5.2</a> ·
+  <a href="#whats-new-in-253">New in 2.5.3</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/guide.md">Guide (RU)</a> ·
   <a href="https://youtu.be/KtvxrBrWI4o">Video (RU)</a> ·
@@ -24,7 +24,11 @@ Switch Claude to another server from the menu bar while Antigravity and BB keep 
 
 The interface is in Russian. The setup steps below include the labels you’ll see on your Mac.
 
-## What's new in 2.5.2
+## What's new in 2.5.3
+
+RelayDesk, the Claude, Antigravity and BB launchers, and the Companion extension now share a blue icon with three connected dots. Your server and route settings stay the same.
+
+### In 2.5.2
 
 - **VLESS with an active VPN.** If the IP check times out, select Wi-Fi or Ethernet for the [connection to the VLESS server](docs/images/setup-vless-direct.png). This choice applies to one profile. New profiles follow the macOS route by default.
 - **Link import and IP checks.** RelayDesk accepts Markdown links with an escaped colon. If ipify returns no IPv4 address, RelayDesk retries through the same proxy using Cloudflare. An unexpected address still fails the check.

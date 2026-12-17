@@ -465,100 +465,21 @@ struct ServiceToggleCard: View {
 
 struct BrandGlyph: View {
     var size: CGFloat = 30
+
+    private static let mark: NSImage = {
+        // The signed app ships a small PNG. SwiftPM previews use the original artwork.
+        let bundle: Bundle = Bundle.main.bundleURL.pathExtension == "app" ? .main : .module
+        guard let url = bundle.url(forResource: "RelayDesk", withExtension: "png"),
+              let image = NSImage(contentsOf: url) else { return NSApp.applicationIconImage }
+        return image
+    }()
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-        Canvas { ctx, bounds in
-            let w = bounds.width
-            let h = bounds.height
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: x * w, y: (1.0 - y) * h)
-            }
-
-            var shield = Path()
-            shield.move(to: pt(0.50, 0.84))
-            shield.addCurve(to: pt(0.78, 0.74), control1: pt(0.59, 0.835), control2: pt(0.70, 0.785))
-            shield.addCurve(to: pt(0.76, 0.45), control1: pt(0.805, 0.72), control2: pt(0.79, 0.58))
-            shield.addCurve(to: pt(0.50, 0.17), control1: pt(0.72, 0.31), control2: pt(0.59, 0.21))
-            shield.addCurve(to: pt(0.24, 0.45), control1: pt(0.41, 0.21), control2: pt(0.28, 0.31))
-            shield.addCurve(to: pt(0.22, 0.74), control1: pt(0.21, 0.58), control2: pt(0.195, 0.72))
-            shield.addCurve(to: pt(0.50, 0.84), control1: pt(0.30, 0.785), control2: pt(0.41, 0.835))
-            shield.closeSubpath()
-
-            ctx.fill(
-                shield,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        Color.white.opacity(0.34),
-                        Color(hex: 0x60B6FF).opacity(0.18),
-                        Color(hex: 0x1E40AF).opacity(0.28)
-                    ]),
-                    startPoint: pt(0.30, 0.84),
-                    endPoint: pt(0.70, 0.18)
-                )
-            )
-            ctx.stroke(
-                shield,
-                with: .linearGradient(
-                    Gradient(colors: [Color.white.opacity(0.92), Color(hex: 0x62C2FF).opacity(0.56)]),
-                    startPoint: pt(0.35, 0.84),
-                    endPoint: pt(0.65, 0.18)
-                ),
-                lineWidth: max(1.0, w * 0.036)
-            )
-
-            let origin = pt(0.50, 0.31)
-            let hub = pt(0.50, 0.465)
-            let leftDest = pt(0.35, 0.63)
-            let midDest = pt(0.50, 0.695)
-            let rightDest = pt(0.65, 0.63)
-            let stroke = StrokeStyle(lineWidth: max(1.3, w * 0.056), lineCap: .round, lineJoin: .round)
-
-            var leftB = Path()
-            leftB.move(to: hub)
-            leftB.addCurve(to: leftDest, control1: pt(0.50, 0.545), control2: pt(0.365, 0.55))
-            ctx.stroke(leftB, with: .color(Color(hex: 0xFDBA74)), style: stroke)
-
-            var rightB = Path()
-            rightB.move(to: hub)
-            rightB.addCurve(to: rightDest, control1: pt(0.50, 0.545), control2: pt(0.635, 0.55))
-            ctx.stroke(rightB, with: .color(Color(hex: 0x6EE7B7)), style: stroke)
-
-            var centerB = Path()
-            centerB.move(to: origin)
-            centerB.addLine(to: midDest)
-            ctx.stroke(centerB, with: .color(Color(hex: 0xE0F2FE)), style: stroke)
-
-            let r = max(1.5, w * 0.056)
-            for (p, col) in [
-                (origin, Color(hex: 0xBAE6FD)),
-                (leftDest, Color(hex: 0xFDBA74)),
-                (midDest, Color(hex: 0xBAE6FD)),
-                (rightDest, Color(hex: 0x6EE7B7)),
-                (hub, Color.white)
-            ] {
-                ctx.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)), with: .color(col))
-            }
-        }
-        .frame(width: size, height: size)
-        .background(
-            LinearGradient(
-                colors: [Color(hex: 0x254AA0), Color(hex: 0x0E1D45)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: shape
-        )
-        .overlay {
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.60), Color(hex: 0x60A5FA).opacity(0.28)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 1.0
-            )
-        }
-        .shadow(color: Color(hex: 0x143669).opacity(0.19), radius: 3, y: 2)
-        .accessibilityHidden(true)
+        Image(nsImage: Self.mark)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size, height: size)
+            .shadow(color: Color(hex: 0x143669).opacity(0.19), radius: 3, y: 2)
+            .accessibilityHidden(true)
     }
 }

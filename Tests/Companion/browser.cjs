@@ -13,7 +13,7 @@ const src = process.env.COMPANION_DIR || path.join(root, "extensions/relaydesk-c
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "relaydesk-extension-"));
 const ext = path.join(tmp, "companion");
 fs.cpSync(src, ext, {recursive:true});
-const fixture = {version:"2.5.2",guardEnabled:true,claudeAllowed:true,routes:{claude:true,antigravity:true,bb:false},
+const fixture = {version:"2.5.3",guardEnabled:true,claudeAllowed:true,routes:{claude:true,antigravity:true,bb:false},
     protectedDomains:["claude.ai","claude.com","anthropic.com","claudeusercontent.com","claude.app","claudemcpcontent.com","clau.de","relay.example.test"]};
 let status = 200, calls = 0;
 const server = http.createServer((req,res)=>{

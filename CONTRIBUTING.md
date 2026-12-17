@@ -27,3 +27,13 @@
 - Интерфейс приложения и документация — на русском.
 - Код — Swift в стиле существующих файлов, Rust — `cargo fmt`.
 - Ничего, что может раскрыть адреса серверов, ключи или пароли, не должно попадать в логи и отчёты.
+
+## Иконка
+
+Исходник для macOS и Companion лежит в `Sources/RelayApp/Resources/RelayDesk.png`. После замены обновите иконки расширения и README из корня проекта.
+
+```sh
+swift scripts/make-icon.swift .build/RelayDesk.icns --png-dir extensions/relaydesk-companion/icons --preview docs/images/icon.png
+```
+
+При сборке приложения `scripts/build.zsh` создаёт иконки для окон, Finder и трёх ярлыков запуска из того же файла.

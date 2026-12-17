@@ -37,7 +37,8 @@ fi
 /bin/cp extensions/relaydesk-companion/icons/*.png "$app/Contents/Resources/browser-extension/icons/"
 /bin/zsh scripts/bundle-mihomo.zsh "$app" "${slices[@]}"
 /bin/zsh scripts/bundle-client-relay.zsh "$app" "${slices[@]}"
-/usr/bin/swift scripts/make-icon.swift "$app/Contents/Resources/RelayDesk.icns"
+/usr/bin/swift scripts/make-icon.swift "$app/Contents/Resources/RelayDesk.icns" \
+    --preview "$app/Contents/Resources/RelayDesk.png"
 version_short=$(/usr/bin/plutil -extract CFBundleShortVersionString raw scripts/Info.plist)
 version_build=$(/usr/bin/plutil -extract CFBundleVersion raw scripts/Info.plist)
 /usr/bin/plutil -lint "$app/Contents/Info.plist"

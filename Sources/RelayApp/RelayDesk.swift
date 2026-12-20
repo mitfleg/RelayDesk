@@ -7,6 +7,24 @@ enum RelayDesk {
     @MainActor static func main() {
         if let status = Askpass.handleInvocation() { exit(status) }
         let args = CommandLine.arguments
+        if let flag = args.dropFirst().first, ["--check-plus", "--check-private", "--check-saved-ssh"].contains(flag) {
+            // Never put credentials in the process list, error output or JSON result.
+            let useBrowser = args.count == 3 && args[2] == "--browser"
+            guard args.count == 2 || useBrowser, let line = readLine(), line.utf8.count <= 8192 else { exit(2) }
+            var browser: PlusProbe.BrowserCheck?
+            if useBrowser {
+                guard #available(macOS 14, *) else { exit(2) }
+                browser = { port, ip in
+                    MainActor.assumeIsolated { ClaudeWindow.check(port: port, expectedIP: ip) }
+                }
+            }
+            let report = flag == "--check-saved-ssh"
+                ? PlusProbe.checkSavedSSH(id: line, browser: browser)
+                : PlusProbe.check(line, requireServerIP: flag == "--check-private", browser: browser)
+            guard let data = try? JSONEncoder().encode(report) else { exit(2) }
+            FileHandle.standardOutput.write(data)
+            exit(0)
+        }
         if args.dropFirst().first == PauseWorker.flag { PauseWorker.run() }
         if args.dropFirst().first == ProtectedCommandRunner.runFlag {
             exit(ProtectedCommandRunner.run(Array(args.dropFirst(2)), appExecutable: Bundle.main.executablePath ?? args[0]))
@@ -119,12 +137,14 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var setup: Setup?
     private var launchPanel: DispatchWorkItem?
     private let startWithSetup: Bool
+    private var accountRequested = false
 
     init(demo: Bool, startWithSetup: Bool) {
         self.startWithSetup = startWithSetup
         session = Session(demo: demo)
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Updates.shared.start(session)
         makeMenu()
         let dashboard = NSHostingController(rootView: Dashboard(model: session,
             show: { [weak self] in self?.show($0) },
@@ -149,6 +169,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             show(.overview)
         }
         else if startWithSetup { showSetup(nil) }
+        else if accountRequested || CommandLine.arguments.contains("--account") { show(.account) }
         else {
             let launch = NSAppleEventManager.shared().currentAppleEvent
             let source = launch?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
@@ -161,12 +182,23 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !session.demo, urls.count == 1, urls.first?.absoluteString == "relaydesk://account" else { return }
+        accountRequested = true
+        launchPanel?.cancel()
+        if panel.contentViewController != nil { show(.account) }
+    }
+
     private func makeMenu() {
         let menu = NSMenu()
         let app = NSMenuItem(title: "RelayDesk", action: nil, keyEquivalent: "")
         let entries = NSMenu(title: "RelayDesk")
         let about = entries.addItem(withTitle: "О RelayDesk", action: #selector(showAbout), keyEquivalent: "")
         about.target = self
+        if Updates.shared.enabled {
+            let check = entries.addItem(withTitle: "Проверить обновления…", action: #selector(Updates.check), keyEquivalent: "")
+            check.target = Updates.shared
+        }
         let prefs = entries.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
         prefs.target = self
         entries.addItem(.separator())

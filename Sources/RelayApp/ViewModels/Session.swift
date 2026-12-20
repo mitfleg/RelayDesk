@@ -54,6 +54,7 @@ enum Theme: String, CaseIterable, Identifiable {
 
 @MainActor
 final class Session: ObservableObject {
+    let account = AccountConnection()
     let paths: Paths
     let store: ProfileStore
     let tunnel: TunnelController
@@ -85,7 +86,8 @@ final class Session: ObservableObject {
                      guardEnabled: guardOn,
                      claudeAllowed: claudeOK,
                      routes: routeStates,
-                     protectedDomains: self.profiles.privacy.protectedDomains)
+                     protectedDomains: self.profiles.privacy.protectedDomains,
+                     account: self.account.companion)
     }
     let demo: Bool
     @Published var profiles = Profiles()
@@ -345,6 +347,7 @@ final class Session: ObservableObject {
                             self?.applicationProtection.invalidate()
                             self?.isolationManager.invalidate()
                             self?.invalidateGuardRoute()
+                            self?.account.refresh()
                             self?.refresh()
                         }
                     }
@@ -357,6 +360,7 @@ final class Session: ObservableObject {
                 }
             } catch { self.error = error.localizedDescription; blocked = true }
             activity = nil
+            if started && !blocked { account.start(self) }
             statusChanged?()
             refreshNotificationAccess()
             refresh()
@@ -680,6 +684,7 @@ final class Session: ObservableObject {
     }
 
     func remove(_ server: Profile, replacement: Profile?) {
+        guard server.account == nil else { return }
         var next = profiles
         next.servers.removeAll { $0.id == server.id }
         for service in ProxyService.allCases {
@@ -802,6 +807,7 @@ final class Session: ObservableObject {
     }
 
     func stop() {
+        account.stop()
         // A preview never starts services and must not clear another instance's files or pause leases.
         guard !demo else { return }
         timer?.invalidate()

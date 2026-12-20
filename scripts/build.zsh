@@ -25,6 +25,7 @@ if (( ${#bins[@]} == 1 )); then /bin/cp "${bins[1]}" "$app/Contents/MacOS/RelayD
 else /usr/bin/lipo -create "${bins[@]}" -output "$app/Contents/MacOS/RelayDesk"
 fi
 /bin/cp scripts/Info.plist "$app/Contents/Info.plist"
+/bin/zsh scripts/embed-sparkle.zsh "$app"
 /bin/cp Sources/RelayCore/Proxy/Scripts/{inspect,install}.sh "$app/Contents/Resources/ServerSetup/"
 /usr/bin/install -m 0755 scripts/claude-code-shell "$app/Contents/Resources/claude-code-shell"
 /usr/bin/install -m 0755 scripts/agy-relaydesk "$app/Contents/Resources/agy-relaydesk"

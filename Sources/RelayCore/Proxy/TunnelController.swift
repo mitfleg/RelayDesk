@@ -412,13 +412,15 @@ public struct TunnelController: Sendable {
     private func makePlist(for p: Profile, label: String, port: Int) throws -> Data {
         if p.isExternalProxy {
             let mihomo = try UpstreamRunner.installStableMihomo(into: store.paths)
-            let secret = UpstreamSecretStore.load(for: p.id, paths: store.paths)
+            let secret = UpstreamSecretStore.load(for: p.secretID, paths: store.paths)
             let configData = try MihomoUpstreamConfig.data(profile: p, secret: secret, listenPort: port)
             let configFile = store.paths.upstreams.appendingPathComponent("\(label).json")
+            let arguments = try UpstreamRunner.mihomoArguments(configFile: configFile,
+                                                               home: configFile.deletingPathExtension())
             try Run.atomic(configData, at: configFile, permissions: 0o600)
             let plist: [String: Any] = [
                 "Label": label,
-                "ProgramArguments": [mihomo.path, "-f", configFile.path],
+                "ProgramArguments": [mihomo.path] + arguments,
                 "RunAtLoad": true, "KeepAlive": true, "ThrottleInterval": 3,
             ]
             return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)

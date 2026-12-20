@@ -2,6 +2,39 @@ import XCTest
 @testable import RelayCore
 
 final class UpstreamConfigTests: XCTestCase {
+    func testVLESSCertificatePinSurvivesPersistenceAndReachesMihomo() throws {
+        let address = "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:8443"
+        let pin = String(repeating: "a1", count: 32)
+        let alternate = Array(repeating: "A1", count: 32).joined(separator: "%3A")
+        for value in [pin, alternate] {
+            let parsed = try UpstreamURIParser.parse(address + "?security=tls&type=tcp&fp=chrome&pcs=" + value)
+            let saved = try JSONEncoder().encode(parsed.config)
+            let restored = try JSONDecoder().decode(UpstreamConfig.self, from: saved)
+            XCTAssertEqual(restored.certificateSHA256, pin)
+            let profile = Profile(name: "Pinned", host: restored.server, username: "proxy",
+                                  sshPort: restored.port, upstream: restored)
+            let data = try MihomoUpstreamConfig.data(profile: profile, secret: parsed.secret, listenPort: 18889)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let proxy = try XCTUnwrap((object["proxies"] as? [[String: Any]])?.first)
+            XCTAssertEqual(proxy["fingerprint"] as? String, pin)
+            XCTAssertEqual(proxy["client-fingerprint"] as? String, "chrome")
+            XCTAssertEqual(proxy["tls"] as? Bool, true)
+            XCTAssertNil(proxy["skip-cert-verify"])
+            XCTAssertNil(proxy["reality-opts"])
+        }
+    }
+
+    func testInvalidOrConflictingCertificatePinsAreRejected() throws {
+        let link = "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:8443?"
+        let pin = String(repeating: "ab", count: 32)
+        for q in ["security=tls&pcs=", "security=tls&pcs", "security=tls&pcs=xx",
+                  "security=tls&pcs=" + pin + "%0A", "security=tls&pcs=" + pin + "&PCS=" + pin,
+                  "security=reality&pcs=" + pin, "security=tls&pbk=abc&pcs=" + pin,
+                  "security=none&pcs=" + pin] {
+            XCTAssertThrowsError(try UpstreamURIParser.parse(link + q))
+        }
+    }
+
     func testExternalDiscoveryUsesTheSameLocalPortForCloudflare() throws {
         var hosts: [String] = []
         let ip = Probe.monitor(port: 23456, expectedIP: nil, allowIPv4Discovery: true) { port, _, url, trace in

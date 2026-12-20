@@ -142,10 +142,10 @@ struct SetupView: View {
                 }
 
                 HStack(spacing: 8) {
-                    GlassSecureInput(placeholder: "Ссылка на прокси", text: $model.upstreamURI, monospaced: true)
+                    GlassSecureInput(placeholder: "Ссылка или IP:порт:логин:пароль", text: $model.upstreamURI, monospaced: true)
                         .onChange(of: model.upstreamURI) { next in
                             let clean = next.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if clean.contains("://") && clean.count > 14 {
+                            if clean.contains("://") || (clean.first?.isNumber == true && clean.contains(":")) {
                                 model.applyUpstreamURI(silentOnIncomplete: true)
                             }
                         }
@@ -156,7 +156,9 @@ struct SetupView: View {
 
                 if !model.host.isEmpty && !model.upstreamURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.failure == nil {
                     let transportBadge = (UpstreamConfig.canonicalNetwork(model.upstreamNetwork) ?? "tcp").uppercased()
-                    let securityBadge = !model.upstreamPublicKey.isEmpty ? "REALITY" : (model.upstreamTLS ? "TLS" : "RAW")
+                    let securityBadge = model.certificateSHA256 != nil && model.upstreamProto == .vless
+                        ? "TLS · SHA-256"
+                        : (!model.upstreamPublicKey.isEmpty ? "REALITY" : (model.upstreamTLS ? "TLS" : "RAW"))
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundStyle(p.green)
@@ -277,8 +279,16 @@ struct SetupView: View {
             if model.directInterface != nil {
                 Text("Только соединение с VLESS-сервером пойдёт в обход VPN. Сервер увидит внешний IP вашей сети.")
                     .font(.caption).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true)
-            } else if interfaces.isEmpty {
-                Text("Для прямого подключения нужна активная сеть Wi-Fi или Ethernet.").font(.caption).foregroundStyle(p.dim)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "info.circle.fill").foregroundStyle(p.blue).accessibilityHidden(true)
+                    Text(interfaces.isEmpty
+                         ? "Для первой проверки VLESS лучше выключить VPN. Для прямого подключения нужен Wi‑Fi или Ethernet."
+                         : "Для первой проверки VLESS лучше выключить VPN. Если с включённым VPN нет связи, попробуйте «Напрямую».")
+                        .foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 12))
+                .accessibilityIdentifier("vless-vpn-note")
             }
         }
         .onChange(of: model.directInterface) { _ in model.failure = nil }
@@ -348,18 +358,28 @@ struct SetupView: View {
             }
 
             if model.upstreamProto == .vless {
-                HStack(alignment: .top, spacing: 12) {
+                if let pin = model.certificateSHA256 {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("Reality Public Key (pbk)").font(.system(size: 12, weight: .medium)).foregroundStyle(p.dim)
-                        TextField("Публичный ключ Reality", text: $model.upstreamPublicKey)
-                            .font(.system(size: 12, design: .monospaced))
+                        Label("Отпечаток сертификата TLS · SHA-256", systemImage: "lock.shield")
+                            .font(.system(size: 12, weight: .medium)).foregroundStyle(p.dim)
+                        Text(pin).textSelection(.enabled)
+                            .font(.system(size: 11, design: .monospaced))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Short ID (sid)").font(.system(size: 12, weight: .medium)).foregroundStyle(p.dim)
-                        TextField("a1b2c3d4", text: $model.upstreamShortID)
-                            .font(.system(size: 12, design: .monospaced))
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Reality Public Key (pbk)").font(.system(size: 12, weight: .medium)).foregroundStyle(p.dim)
+                            TextField("Публичный ключ Reality", text: $model.upstreamPublicKey)
+                                .font(.system(size: 12, design: .monospaced))
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Short ID (sid)").font(.system(size: 12, weight: .medium)).foregroundStyle(p.dim)
+                            TextField("a1b2c3d4", text: $model.upstreamShortID)
+                                .font(.system(size: 12, design: .monospaced))
+                        }
+                        .frame(width: 145)
                     }
-                    .frame(width: 145)
                 }
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {

@@ -40,7 +40,24 @@ public enum UpstreamRunner {
         return dest
     }
 
+    // Mihomo accepts CONNECT before its cache lock is acquired. Sharing the
+    // default cache with another instance can drop both initial HTTPS probes.
+    static func mihomoArguments(configFile: URL, home: URL) throws -> [String] {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        return ["-d", home.path, "-f", configFile.path]
+    }
+
     public static func test(_ profile: Profile, paths: Paths, secretOverride: String? = nil) throws -> (probe: Probe, locale: ServerLocale?) {
+        try withVerifiedProxy(profile, paths: paths, secretOverride: secretOverride) { port, probe in
+            (probe, ServerLocaleDetector.detect(port: port, timeout: 5))
+        }
+    }
+
+    // Checks run before the temporary process exits, without touching saved profiles or routes.
+    static func withVerifiedProxy<T>(_ profile: Profile, paths: Paths, secretOverride: String?,
+                                     progress: (String) -> Void = { _ in },
+                                     _ check: (Int, Probe) throws -> T) throws -> T {
         guard profile.isExternalProxy else {
             throw RelayError("Профиль не является внешним прокси.")
         }
@@ -48,19 +65,23 @@ public enum UpstreamRunner {
             throw RelayError("Выбранная сеть недоступна. В разделе «Подключение к серверу» выберите другую сеть.")
         }
         let mihomo = try mihomoExecutable()
+        progress("configuration")
         let port = try reserveLoopbackPort()
-        let secret = secretOverride ?? UpstreamSecretStore.load(for: profile.id, paths: paths)
+        let secret = secretOverride ?? UpstreamSecretStore.load(for: profile.secretID, paths: paths)
         let configData = try MihomoUpstreamConfig.data(profile: profile, secret: secret, listenPort: port)
-        let tempConfig = FileManager.default.temporaryDirectory
-            .appendingPathComponent("relaydesk-upstream-\(UUID().uuidString).json")
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaydesk-upstream-\(UUID().uuidString)", isDirectory: true)
+        let tempConfig = home.appendingPathComponent("config.json")
+        let arguments = try mihomoArguments(configFile: tempConfig, home: home)
+        defer { try? FileManager.default.removeItem(at: home) }
         try Run.atomic(configData, at: tempConfig, permissions: 0o600)
-        defer { try? FileManager.default.removeItem(at: tempConfig) }
 
         let child = Process()
         child.executableURL = mihomo
-        child.arguments = ["-f", tempConfig.path]
+        child.arguments = arguments
         child.standardOutput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
+        progress("startup")
         try child.run()
         defer {
             if child.isRunning { child.terminate() }
@@ -80,8 +101,10 @@ public enum UpstreamRunner {
             throw RelayError("Локальный прокси Mihomo не запустился. Проверьте настройки ссылки.")
         }
 
+        progress("exit_ip")
         let probe = Probe.monitor(port: port, expectedIP: profile.egressIP, allowIPv4Discovery: true)
         if probe.ip == nil {
+            progress(probe.proxyResponded ? "https" : "proxy")
             let hint = profile.upstream?.proto == .vless && profile.upstream?.directInterface == nil
                 ? " Если включён VPN, в меню «Подключение к серверу» можно выбрать прямое подключение."
                 : " Проверьте доступность сервера, порт и параметры прокси."
@@ -90,8 +113,7 @@ public enum UpstreamRunner {
                 : "Локальный прокси не принял HTTPS-соединение. Повторите проверку.")
         }
         try probe.require(profile.egressIP)
-        let locale = ServerLocaleDetector.detect(port: port, timeout: 5)
-        return (probe, locale)
+        return try check(port, probe)
     }
 
     public static func test(_ profile: Profile, paths: Paths) throws -> Probe {

@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+      - name: Check Companion scripts
+        run: for file in extensions/relaydesk-companion/*.js; do node --check "$file" || exit 1; done
       - name: Build and test
         run: swift test
 

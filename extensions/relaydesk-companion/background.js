@@ -138,6 +138,13 @@ function enableWebRTCProtectionIfDefault() {
   });
 }
 
+function companionAccount(value) {
+  if (!["signedOut", "checking", "signedIn", "delayed"].includes(value?.state)) return null;
+  const plans = value.state === "signedIn" && Array.isArray(value.plans)
+    ? ["plus", "private"].filter(plan => value.plans.includes(plan)) : [];
+  return {state: value.state, plans};
+}
+
 async function fetchStatusWithTimeout(timeoutMs = 1800) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -176,6 +183,7 @@ async function runPollOnce() {
   }
   const next = {
     connected, paused, failClosed, rulesApplied, managedDomains: managed,
+    account: connected ? companionAccount(data.account) : null,
     guardEnabled: data?.guardEnabled === true,
     claudeAllowed: data?.claudeAllowed === true,
     routes: data?.routes || {}, protectedDomains: domains, customDomains: custom

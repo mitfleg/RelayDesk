@@ -20,12 +20,25 @@ final class LocalExtensionServer: ObservableObject {
     private let queue = DispatchQueue(label: "app.relaydesk.extension-bridge")
     private var listener: NWListener?
 
+    // Keep this projection anonymous. Browser extensions never get a bearer token,
+    // a login, the device identifier, server addresses or a subscription link.
+    struct CompanionAccount: Codable, Equatable, Sendable {
+        enum State: String, Codable { case signedOut, checking, signedIn, delayed }
+        let state: State
+        let plans: [String]
+        init(state: State, plans: [String] = []) {
+            self.state = state
+            self.plans = state == .signedIn ? ["plus", "private"].filter(plans.contains) : []
+        }
+    }
+
     struct StatusPayload: Codable, Equatable, Sendable {
         let version: String
         let guardEnabled: Bool
         let claudeAllowed: Bool
         let routes: [String: Bool]
         let protectedDomains: [String]
+        var account: CompanionAccount = .init(state: .signedOut)
     }
 
     init(demo: Bool, statusProvider: @escaping @MainActor () -> StatusPayload) {

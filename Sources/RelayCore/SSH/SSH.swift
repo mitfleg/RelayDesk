@@ -79,14 +79,16 @@ struct SSH {
         throw RelayError("\(activity): \(explanation)")
     }
     func candidate(_ profile: Profile) throws -> Probe {
-        try candidateSession(profile, detectLocale: false).probe
+        try withVerifiedProxy(profile) { _, probe in probe }
     }
 
     func candidateWithLocale(_ profile: Profile) throws -> (probe: Probe, locale: ServerLocale?) {
-        try candidateSession(profile, detectLocale: true)
+        try withVerifiedProxy(profile) { port, probe in
+            (probe, ServerLocaleDetector.detect(port: port, timeout: 5))
+        }
     }
 
-    private func candidateSession(_ profile: Profile, detectLocale: Bool) throws -> (probe: Probe, locale: ServerLocale?) {
+    func withVerifiedProxy<T>(_ profile: Profile, check: (Int, Probe) throws -> T) throws -> T {
         let port = try Self.temporaryPort()
         let args = try arguments(profile, forward: port)
         let child = Process(); child.executableURL = URL(fileURLWithPath: Self.executable); child.arguments = args
@@ -106,8 +108,7 @@ struct SSH {
             attempt += 1
             if probe.ip != nil && child.isRunning {
                 try probe.require(profile.egressIP)
-                let locale = detectLocale ? ServerLocaleDetector.detect(port: port, timeout: 5) : nil
-                return (probe, locale)
+                return try check(port, probe)
             }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             if remaining <= 0 {

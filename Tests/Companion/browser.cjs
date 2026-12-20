@@ -7,13 +7,14 @@ const http = require("node:http");
 const {chromium} = require("playwright");
 const root = path.resolve(__dirname, "../..");
 const live = process.argv.includes("--live-bridge");
-const out = path.join(root, "outputs/companion/after");
+const out = process.env.COMPANION_SHOTS || path.join(root, "outputs/companion/after");
 fs.mkdirSync(out, {recursive:true});
 const src = process.env.COMPANION_DIR || path.join(root, "extensions/relaydesk-companion");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "relaydesk-extension-"));
 const ext = path.join(tmp, "companion");
 fs.cpSync(src, ext, {recursive:true});
-const fixture = {version:"2.5.3",guardEnabled:true,claudeAllowed:true,routes:{claude:true,antigravity:true,bb:false},
+const fixture = {version:"2.5.7",guardEnabled:true,claudeAllowed:true,routes:{claude:true,antigravity:true,bb:false},
+    account:{state:"signedIn",plans:["plus","private","unknown"],secret:"not-for-browser",login:"fixture"},
     protectedDomains:["claude.ai","claude.com","anthropic.com","claudeusercontent.com","claude.app","claudemcpcontent.com","clau.de","relay.example.test"]};
 let status = 200, calls = 0;
 const server = http.createServer((req,res)=>{
@@ -77,7 +78,21 @@ let browser;
   await update();
   assert.equal((await poll()).connected,true);
   assert.equal((await rules()).length,0);
+  assert.equal(await popup.locator("#account-link").innerText(),"Plus + Private");
+  assert.equal(await popup.locator("#account-link").getAttribute("href"),"relaydesk://account");
+  assert.deepEqual((await poll()).account,{state:"signedIn",plans:["plus","private"]});
+  assert(!(await popup.evaluate(async()=>JSON.stringify(await chrome.storage.local.get(null)))).includes("not-for-browser"));
   await capture("popup-dark");
+  fixture.account = { state:"signedOut", plans:["plus"] };
+  await update();
+  assert.equal(await popup.locator("#account-link").innerText(),"Войти");
+  assert.deepEqual((await poll()).account.plans,[]);
+  assert.equal((await rules()).length,0);
+  fixture.account = undefined;
+  await update();
+  assert(await popup.locator("#account-link").isHidden());
+  fixture.account = { state:"signedIn",plans:["plus"] };
+  await update();
   console.log("active host",await popup.locator("#tab-host").innerText());
   await popup.emulateMedia({colorScheme:"light"});await capture("popup-light");
   fixture.claudeAllowed=false;
@@ -100,6 +115,8 @@ let browser;
   await cover.waitFor({state:"detached",timeout:4000});
   assert.equal(await fetchLocal(),true);
   status=503;await update();
+  assert.equal((await poll()).account,null);
+  assert(await popup.locator("#account-link").isHidden());
   await capture("offline");
   assert.equal((await poll()).paused,true);
   assert.equal(await fetchLocal(),false);

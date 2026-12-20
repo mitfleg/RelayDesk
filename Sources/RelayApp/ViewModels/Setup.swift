@@ -28,6 +28,7 @@ final class Setup: ObservableObject {
     @Published var upstreamPublicKey = ""
     @Published var upstreamShortID = ""
     @Published var upstreamFingerprint = "chrome"
+    private(set) var certificateSHA256: String?
     @Published var upstreamFlow = ""
     @Published var directInterface: String?
     @Published var upstreamCipher = "aes-256-gcm"
@@ -87,10 +88,11 @@ final class Setup: ObservableObject {
             upstreamPublicKey = upstream.realityPublicKey ?? ""
             upstreamShortID = upstream.realityShortID ?? ""
             upstreamFingerprint = upstream.clientFingerprint ?? "chrome"
+            certificateSHA256 = upstream.certificateSHA256
             upstreamFlow = upstream.flow ?? ""
             upstreamCipher = upstream.cipher ?? "aes-256-gcm"
             user = upstream.username ?? ""
-            upstreamSecret = profile.flatMap { UpstreamSecretStore.load(for: $0.id, paths: session.paths) } ?? ""
+            upstreamSecret = profile.flatMap { UpstreamSecretStore.load(for: $0.secretID, paths: session.paths) } ?? ""
         }
     }
 
@@ -106,8 +108,6 @@ final class Setup: ObservableObject {
 
     func applyUpstreamURI(silentOnIncomplete: Bool = false) {
         if !silentOnIncomplete { failure = nil }
-        let trimmed = upstreamURI.trimmingCharacters(in: .whitespacesAndNewlines)
-        if silentOnIncomplete && !trimmed.contains("://") { return }
         do {
             let parsed = try UpstreamURIParser.parse(upstreamURI)
             failure = nil
@@ -130,6 +130,7 @@ final class Setup: ObservableObject {
             upstreamPublicKey = parsed.config.realityPublicKey ?? ""
             upstreamShortID = parsed.config.realityShortID ?? ""
             upstreamFingerprint = parsed.config.clientFingerprint ?? "chrome"
+            certificateSHA256 = parsed.config.certificateSHA256
             upstreamFlow = parsed.config.flow ?? ""
             upstreamCipher = parsed.config.cipher ?? "aes-256-gcm"
             if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let suggested = parsed.suggestedName {
@@ -143,8 +144,14 @@ final class Setup: ObservableObject {
     }
 
     func submit() {
+        guard original?.account == nil else { return }
         guard editable, session.activity == nil else { return }
         fieldErrors = [:]; failure = nil
+        // An invalid paste must not silently submit the previous valid profile.
+        if mode == .external && !upstreamURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do { _ = try UpstreamURIParser.parse(upstreamURI) }
+            catch { failure = error.localizedDescription; return }
+        }
         let host = InputRules.normalizedHost(host)
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let user = user.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -355,7 +362,8 @@ final class Setup: ObservableObject {
             cipher: upstreamProto == .shadowsocks ? (cipher.isEmpty ? "aes-256-gcm" : cipher) : nil,
             flow: flow.isEmpty ? nil : flow,
             secretHash: computedSecretHash,
-            directInterface: upstreamProto == .vless ? directInterface : nil
+            directInterface: upstreamProto == .vless ? directInterface : nil,
+            certificateSHA256: upstreamProto == .vless ? certificateSHA256 : nil
         )
         guard upstream.valid else {
             failure = "Проверьте параметры внешнего прокси (адрес, SNI, параметры TLS/Reality)."

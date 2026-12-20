@@ -12,6 +12,9 @@ enum Previews {
             let view = Dashboard(model: session, show: { _ in }, addServer: { _ in }, dismiss: {})
                 .frame(width: 452, height: 576)
             try export(view.environment(\.colorScheme, scheme), to: directory.appendingPathComponent("dashboard-\(name).png"))
+            try export(Workspace(model: session, page: .account, setup: { _, _ in })
+                .frame(width: 1000, height: 680).environment(\.colorScheme, scheme),
+                to: directory.appendingPathComponent("account-\(name).png"))
             try export(Workspace(model: session, page: .overview, setup: { _, _ in })
                 .frame(width: 1040, height: 730).environment(\.colorScheme, scheme),
                 to: directory.appendingPathComponent("overview-\(name).png"))

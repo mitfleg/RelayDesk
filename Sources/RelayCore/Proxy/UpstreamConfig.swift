@@ -42,6 +42,8 @@ public struct UpstreamConfig: Codable, Equatable, Sendable {
     public var realityPublicKey: String?
     public var realityShortID: String?
     public var clientFingerprint: String?
+    // SHA-256 of the server certificate (VLESS pcs), independent of the client TLS fingerprint.
+    public var certificateSHA256: String?
     public var cipher: String?
     public var flow: String?
     public var secretHash: String?
@@ -54,7 +56,7 @@ public struct UpstreamConfig: Codable, Equatable, Sendable {
                 xhttpMode: String? = nil, grpcServiceName: String? = nil,
                 realityPublicKey: String? = nil, realityShortID: String? = nil,
                 clientFingerprint: String? = nil, cipher: String? = nil, flow: String? = nil,
-                secretHash: String? = nil, directInterface: String? = nil) {
+                secretHash: String? = nil, directInterface: String? = nil, certificateSHA256: String? = nil) {
         self.proto = proto
         self.server = server
         self.port = port
@@ -69,6 +71,7 @@ public struct UpstreamConfig: Codable, Equatable, Sendable {
         self.realityPublicKey = realityPublicKey
         self.realityShortID = realityShortID
         self.clientFingerprint = clientFingerprint
+        self.certificateSHA256 = certificateSHA256
         self.cipher = cipher
         self.flow = flow
         self.secretHash = secretHash
@@ -87,6 +90,10 @@ public struct UpstreamConfig: Codable, Equatable, Sendable {
     }
 
     public var valid: Bool {
+        if let pin = certificateSHA256 {
+            guard proto == .vless, tls, realityPublicKey == nil, realityShortID == nil,
+                  pin.utf8.count == 64, pin.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { return false }
+        }
         if let name = directInterface {
             guard proto == .vless, Self.isPhysicalInterface(name) else { return false }
         }
@@ -159,8 +166,20 @@ public enum UpstreamURIParser {
         guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isNewline || $0 == "\0" }) else {
             throw RelayError("Вставьте ссылку прокси (socks5://, http://, vless://, trojan:// или ss://).")
         }
+        if let colon = trimmed.firstIndex(of: ":"), InputRules.ip(String(trimmed[..<colon])) {
+            // Provider credentials are literal. A password may contain colons or URL delimiters.
+            let fields = trimmed.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+            guard fields.count == 4, fields[1].allSatisfy({ $0.isNumber }), let port = Int(fields[1]),
+                  !fields[2].contains(where: \.isWhitespace), fields[3].first?.isWhitespace == false,
+                  fields[3].utf8.count <= 255, !fields[3].unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                throw RelayError("Проверьте строку SOCKS5. Нужны IP, порт, логин и пароль через двоеточие.")
+            }
+            let config = UpstreamConfig(proto: .socks5, server: String(fields[0]), port: port, username: String(fields[2]))
+            guard config.valid else { throw RelayError("Проверьте порт и логин SOCKS5.") }
+            return Parsed(config: config, secret: String(fields[3]), suggestedName: "SOCKS5")
+        }
         guard let schemeEnd = trimmed.range(of: "://") else {
-            throw RelayError("Ссылка должна начинаться со схемы, например vless:// или socks5://.")
+            throw RelayError("Вставьте ссылку прокси или строку SOCKS5 в формате IP:порт:логин:пароль.")
         }
         let scheme = String(trimmed[..<schemeEnd.lowerBound]).lowercased()
         switch scheme {
@@ -169,7 +188,7 @@ public enum UpstreamURIParser {
         case "socks", "socks5", "http", "https", "vless", "trojan":
             return try parseStandardURL(trimmed, scheme: scheme)
         default:
-            throw RelayError("Неподдерживаемый протокол: \(scheme).")
+            throw RelayError("Неподдерживаемый протокол прокси.")
         }
     }
 
@@ -222,13 +241,24 @@ public enum UpstreamURIParser {
         let pbk = query["pbk"]?.nilIfEmpty
         let sid = query["sid"]?.nilIfEmpty
         let fp = query["fp"]?.nilIfEmpty
+        let pins = (components.queryItems ?? []).filter { $0.name.lowercased() == "pcs" }
+        var certificateSHA256: String?
+        if !pins.isEmpty {
+            guard pins.count == 1, proto == .vless, security == "tls",
+                  let value = pins.first?.value,
+                  value.range(of: #"\A(?:[a-fA-F0-9]{64}|(?:[a-fA-F0-9]{2}:){31}[a-fA-F0-9]{2})\z"#,
+                              options: .regularExpression) != nil else {
+                throw RelayError("Проверьте отпечаток сертификата TLS в ссылке VLESS.")
+            }
+            certificateSHA256 = value.replacingOccurrences(of: ":", with: "").lowercased()
+        }
         let flow = query["flow"]?.nilIfEmpty
 
         let config = UpstreamConfig(proto: proto, server: normalizedHost, port: port, username: username,
                                     tls: tls, sni: sni, network: network, wsPath: wsPath, wsHost: wsHost,
                                     xhttpMode: xhttpMode, grpcServiceName: grpcServiceName,
                                     realityPublicKey: pbk, realityShortID: sid,
-                                    clientFingerprint: fp, cipher: nil, flow: flow)
+                                    clientFingerprint: fp, cipher: nil, flow: flow, certificateSHA256: certificateSHA256)
         guard config.valid else {
             throw RelayError("Некорректные параметры сервера или транспорта в ссылке.")
         }
@@ -316,6 +346,7 @@ public enum MihomoUpstreamConfig {
             outbound["udp"] = false
             outbound["tls"] = upstream.tls
             if let sni = upstream.sni { outbound["servername"] = sni }
+            if let pin = upstream.certificateSHA256 { outbound["fingerprint"] = pin }
             if let fp = upstream.clientFingerprint { outbound["client-fingerprint"] = fp }
             if let flow = upstream.flow { outbound["flow"] = flow }
             if let pbk = upstream.realityPublicKey {

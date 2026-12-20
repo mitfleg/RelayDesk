@@ -8,11 +8,12 @@ enum ProtectionSection: String, CaseIterable {
 }
 
 enum Page: Hashable {
-    case overview, servers, protection(ProtectionSection), journal(ProxyService?), route(ProxyService), settings, about
+    case overview, servers, account, protection(ProtectionSection), journal(ProxyService?), route(ProxyService), settings, about
 
     var title: String {
         switch self {
         case .overview: return "Обзор"
+        case .account: return "Аккаунт"
         case .servers: return "Серверы"
         case .protection: return "Защита"
         case .journal: return "Журнал"
@@ -25,6 +26,7 @@ enum Page: Hashable {
     var symbol: String {
         switch self {
         case .overview: return "square.grid.2x2.fill"
+        case .account: return "person.crop.circle"
         case .servers: return "server.rack"
         case .protection: return "checkmark.shield"
         case .journal: return "clock.arrow.circlepath"
@@ -68,6 +70,7 @@ struct Workspace: View {
                 header.padding(.horizontal, 26).frame(height: 74)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
+                        UpdateReminder()
                         OperationNotice(model: model)
                         if let notice = model.protectionNotice, page == .route(.claude) {
                             ProtectionBanner(notice: notice, showSettings: { page = .protection(.profile) })
@@ -75,6 +78,7 @@ struct Workspace: View {
                         }
                         switch page {
                         case .overview: Overview(model: model, actions: actions)
+                        case .account: AccountView(model: model, account: model.account) { page = .servers }
                         case .servers: servers
                         case .protection(let section): protection(section)
                         case .journal(let service): journal(service)
@@ -125,6 +129,7 @@ struct Workspace: View {
                 Text("RelayDesk").font(.system(size: 19, weight: .bold)).tracking(-0.45)
             }.padding(.leading, 9).padding(.top, 39).padding(.bottom, 21)
             sidebarItem(.overview)
+            sidebarItem(.account)
             sidebarItem(.servers)
             sidebarItem(.protection(.rules))
             sidebarItem(.journal(nil))
@@ -275,7 +280,8 @@ struct Workspace: View {
                 VStack(spacing: 9) {
                     Image(systemName: "server.rack").font(.system(size: 32)).foregroundStyle(p.blue)
                     Text("Серверов пока нет").font(.title3.weight(.semibold))
-                    Text("Подключите VPS по SSH или импортируйте ссылку на прокси.").foregroundStyle(p.dim)
+                    Text("Войдите в аккаунт или добавьте свой сервер.").foregroundStyle(p.dim)
+                    Button("Войти через кабинет") { page = .account }.buttonStyle(ActionStyle())
                 }.frame(maxWidth: .infinity).padding(.vertical, 34).surface(p)
             } else {
                 if canSearch {
@@ -374,7 +380,11 @@ struct Workspace: View {
             .accessibilityLabel("Назначить сервер \(server.name)").disabled(!model.available)
             Menu {
                 Button("Проверить доступность") { model.test(server) }.disabled(model.demo)
-                Button("Редактировать профиль…") { setup(server, nil) }
+                if server.account == nil {
+                    Button("Редактировать профиль…") { setup(server, nil) }
+                } else {
+                    Button("Управлять подпиской…") { page = .account }
+                }
                 if let ip = server.egressIP, !model.screenShareMode {
                     Button("Скопировать ожидаемый IP") {
                         NSPasteboard.general.clearContents()
@@ -382,7 +392,9 @@ struct Workspace: View {
                     }
                 }
                 Divider()
-                Button("Удалить профиль…", role: .destructive) { removing = server; deleteDialog = true }
+                if server.account == nil {
+                    Button("Удалить профиль…", role: .destructive) { removing = server; deleteDialog = true }
+                }
             } label: { Image(systemName: "ellipsis").font(.system(size: 16)) }
                 .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("Действия для \(server.name)").disabled(!model.available)
@@ -577,7 +589,8 @@ struct Workspace: View {
                         .foregroundStyle(p.dim)
                 }
             }.padding(.bottom, 4)
-            Text("Приватный HTTP-прокси через SSH для macOS. RelayDesk — независимое приложение, не связанное с Anthropic.")
+            UpdateControls()
+            Text("RelayDesk управляет подключениями приложений и сайтов через SSH, прокси и VLESS на Mac.")
                 .foregroundStyle(p.dim).fixedSize(horizontal: false, vertical: true)
             Button("Выключить прокси и выйти") { prompt = .quit }
                 .buttonStyle(ActionStyle()).disabled(model.activity != nil)

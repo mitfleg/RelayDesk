@@ -8,7 +8,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/mitfleg/RelayDesk/releases/latest"><strong>Download for macOS</strong></a> ·
-  <a href="#whats-new-in-253">New in 2.5.3</a> ·
+  <a href="#whats-new-in-257">New in 2.5.7</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/guide.md">Guide (RU)</a> ·
   <a href="https://youtu.be/KtvxrBrWI4o">Video (RU)</a> ·
@@ -24,7 +24,15 @@ Switch Claude to another server from the menu bar while Antigravity and BB keep 
 
 The interface is in Russian. The setup steps below include the labels you’ll see on your Mac.
 
-## What's new in 2.5.3
+## What's new in 2.5.7
+
+Paste `IP:port:username:password` into **Готовый прокси / VLESS**. RelayDesk fills in the fields and selects SOCKS5. For an HTTP proxy, change the protocol before checking the connection.
+
+Each Mihomo process now has its own cache. This fixes an IP check failure when another tunnel is already running.
+
+Check for signed updates from GitHub under **О приложении**. RelayDesk asks before installing an update. To upgrade from 2.5.3, download `RelayDesk-2.5.7-macOS-universal.zip`.
+
+### In 2.5.3
 
 RelayDesk, the Claude, Antigravity and BB launchers, and the Companion extension now share a blue icon with three connected dots. Your server and route settings stay the same.
 

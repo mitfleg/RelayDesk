@@ -30,6 +30,16 @@ function paintStatus(state) {
   el("hero-desc").textContent = note;
   el("bridge-sub").textContent = !state.rulesApplied ? "Проверьте расширение" :
     state.connected ? "Связь с Mac установлена" : "Приложение недоступно";
+  const account = state.connected && state.account;
+  const link = el("account-link");
+  link.hidden = !account;
+  const plan = account?.plans?.map(p => p === "plus" ? "Plus" : "Private").join(" + ");
+  const accountLabels = {signedOut:"Войти", checking:"Вход…", signedIn:plan || "Аккаунт", delayed:"Проверить"};
+  link.querySelector("span").textContent = accountLabels[account?.state] || "";
+  if (account && state.rulesApplied) {
+    el("bridge-sub").textContent = {signedOut:"Связь с Mac установлена",checking:"Проверяем вход на Mac",
+      signedIn:"Вход через Mac",delayed:"Нет связи с кабинетом"}[account.state];
+  }
   el("routes-strip").hidden = !state.connected;
   for (const service of ["antigravity","claude","bb"]) {
     const item = el("route-" + service);

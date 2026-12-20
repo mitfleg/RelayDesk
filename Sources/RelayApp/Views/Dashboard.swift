@@ -188,6 +188,8 @@ struct Dashboard: View {
                 Spacer()
                 ProxySwitch(model: model, actions: actions, compact: true).padding(.trailing, 7)
                 PrivacyButton(model: model)
+                Button { show(.account) } label: { Image(systemName: "person.crop.circle") }
+                    .help("Аккаунт").accessibilityLabel("Аккаунт")
                 Button { show(.settings) } label: { Image(systemName: "gearshape") }
                     .help("Настройки").accessibilityLabel("Настройки")
                 Button(action: dismiss) { Image(systemName: "xmark") }
@@ -195,6 +197,7 @@ struct Dashboard: View {
             }.buttonStyle(ToolbarIconStyle(size: 29)).padding(.horizontal, 18).frame(height: 58)
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
+                    UpdateReminder()
                     OperationNotice(model: model)
                     if let route {
                         RouteDetail(model: model, service: route, actions: actions, compact: true)
@@ -400,8 +403,11 @@ private struct SummaryPanel: View {
                     Button("Включить прокси") { model.setPower(true) }
                         .buttonStyle(PrimaryGlassButtonStyle()).disabled(model.activity != nil || model.demo)
                 } else if model.profiles.servers.isEmpty {
-                    Button { actions.addServer(nil) } label: { Label("Добавить сервер", systemImage: "plus") }
-                        .buttonStyle(PrimaryGlassButtonStyle()).disabled(model.activity != nil)
+                    HStack {
+                        Button("Аккаунт") { actions.navigate(.account) }.buttonStyle(PrimaryGlassButtonStyle())
+                        Button { actions.addServer(nil) } label: { Label("Добавить сервер", systemImage: "plus") }
+                            .buttonStyle(ActionStyle()).disabled(model.activity != nil)
+                    }
                 } else if let problem {
                     HStack {
                         Button(action: model.refresh) { Label("Проверить снова", systemImage: "arrow.clockwise") }
